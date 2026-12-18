@@ -1,5 +1,9 @@
 # scv-withgemini
 
+<p align="center">
+  <img src="assets/banner.jpg" alt="scv-withgemini — Gemini and Antigravity" width="360">
+</p>
+
 로컬 `agy` stdio 클라이언트와 원격 Gemini Agent를 연결하는 독립 실행형 TypeScript MCP 서버입니다.
 
 ```text
@@ -86,7 +90,8 @@ agy mcp add scv-withgemini node "$PWD/dist/index.js"
 2. [gemini.google.com](https://gemini.google.com)에 접속해 **맞춤설정** → **커넥터** → **`+ 맞춤`**을 클릭합니다(참고: [Gemini 웹 커스텀 앱 안내](https://support.google.com/gemini/answer/17209137?hl=en-163)).
 3. `connection.json`의 `/mcp`로 끝나는 전체 `url`(예: `https://gemini.example.com/mcp`)을 입력하고 동적 클라이언트 등록(OAuth)으로 추가합니다.
 4. OAuth 인증을 시작하면 승인 페이지가 열립니다. 터널/도메인 호스트와 Google 콜백 호스트가 맞는지 확인한 뒤 `connection.json`의 `approvalKey`를 입력하고 **Approve**를 클릭합니다.
-5. 정상 등록 여부를 확인하기 위해 Gemini에 연결된 `gemini-workspace` 앱으로 `get_assignment` 호출을 요청합니다. 대기 중인 작업이 없으면 `{"task": null}`이 반환됩니다.
+5. **Gmail 커넥터도 함께 연결:** 같은 **맞춤설정** → **커넥터** 화면에서 **`Gmail`**을 검색해 Gmail 커넥터를 연결합니다. (2단계 Gmail wake 메일 트리거를 수신하려면 커스텀 MCP 커넥터 외에 Gmail 커넥터 연결이 반드시 필요합니다.)
+6. 정상 등록 여부를 확인하기 위해 Gemini에 연결된 `gemini-workspace` 앱으로 `get_assignment` 호출을 요청합니다. 대기 중인 작업이 없으면 `{"task": null}`이 반환됩니다.
 
 **방식 B(고정 도메인)**를 사용하면 30일 회전 리프레시 토큰이 만료되지 않는 한 이 단계는 최초 1회만 진행하면 됩니다.
 
