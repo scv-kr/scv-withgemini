@@ -219,7 +219,7 @@ scv-withgemini rules set --clear-text --clear-branch
 - **OAuth·네트워크 보안 권장 설정:**
   - 페어링 완료 후 `GEMINI_LOCK_REGISTRATION=1`을 켜면 신규 `/register` 요청을 차단할 수 있습니다.
   - `/approve`는 상수 시간 비교(`timingSafeEqual`)와 5분당 10회 실패 제한(`429`)이 적용되며, `/register`·`/approve`·`/mcp` 인증 실패 및 도구 호출은 `stderr` 감사 로그(`[audit]`)에 기록됩니다(키·토큰은 기록하지 않음).
-  - Cloudflare 대시보드에서 `/register`, `/approve`, `/token` 경로에 WAF Rate Limiting(예: IP당 분당 5~10회)을 추가하는 것을 권장합니다.
+  - **Cloudflare WAF Rate Limiting (권장):** Cloudflare 대시보드(해당 도메인 → **Security → WAF → Rate limiting rules**)에서 `/register`, `/approve`, `/token` 경로에 IP당 분당 5~10회 제한 규칙을 추가하는 것을 권장합니다(`cloudflared` CLI에서는 설정할 수 없고 대시보드 또는 Cloudflare API에서 설정).
 
 ## 문제 해결
 
