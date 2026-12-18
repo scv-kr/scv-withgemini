@@ -25,6 +25,7 @@ function sameSecret(a: unknown, b: string): boolean {
   return timingSafeEqual(ba, bb)
 }
 export type AppOptions = {
+  signal?: AbortSignal
   allowShell?: boolean
   allowChecks?: boolean
   lockRegistration?: boolean
@@ -291,11 +292,18 @@ export function application(
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
       })
+      const disconnected = new AbortController()
       const server = remote(tasks, {
+        signal: opts.signal
+          ? AbortSignal.any([opts.signal, disconnected.signal])
+          : disconnected.signal,
         allowShell: opts.allowShell,
         allowChecks: opts.allowChecks,
       })
-      res.on('close', () => void server.close())
+      res.once('close', () => {
+        disconnected.abort()
+        void server.close()
+      })
       await server.connect(transport)
       await transport.handleRequest(req, res, req.body)
     },

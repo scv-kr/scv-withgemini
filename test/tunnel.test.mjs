@@ -30,3 +30,25 @@ exec /bin/sleep 5
     'https://test-123.trycloudflare.com',
   )
 })
+
+test('abort reaps a tunnel that ignores graceful termination', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'quick-'))
+  const path = process.env.PATH
+  const controller = new AbortController()
+  t.after(async () => {
+    controller.abort()
+    process.env.PATH = path
+    await rm(dir, { recursive: true })
+  })
+  process.env.PATH = dir
+  await writeFile(join(dir, 'cloudflared'), `#!/bin/sh
+trap '' TERM
+echo "https://$$.trycloudflare.com"
+exec /bin/sleep 3
+`, { mode: 0o700 })
+  const url = await quickTunnel(9123, controller.signal, assert.fail)
+  const pid = Number(new URL(url).hostname.split('.')[0])
+  controller.abort()
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})

@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { login, gmail } from '../dist/gmail.js'
+import { runCli } from '../dist/cli.js'
 import { Tasks } from '../dist/tasks.js'
 
 test('desktop OAuth, offline refresh and Gmail delivery without task content', async (t) => {
@@ -84,20 +85,34 @@ test('desktop OAuth, offline refresh and Gmail delivery without task content', a
   await callback
   assert.equal(statSync(join(dir, 'gmail.json')).mode & 0o777, 0o600)
   assert.equal(sent.length, 0)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   const tasks = new Tasks(':memory:', gmail(dir))
-  const { task_id } = tasks.create(dir, true, 'review', 'PRIVATE TASK')
-  await new Promise(setImmediate)
+  const { task_id } = await tasks.create(dir, true, 'review', 'PRIVATE TASK')
+  await tasks.drain()
   assert.equal(tasks.get(task_id).state, 'wake_delivered')
   assert.match(
     sent[0],
     /^To: receiver@example.com\r\nSubject: SCV Gemini wake\r\n/,
   )
   assert.ok(!sent[0].includes('PRIVATE TASK') && !sent[0].includes(dir))
+  now += 15000
   fail = true
   tasks.wake(tasks.get(task_id))
-  await new Promise(setImmediate)
+  await tasks.drain()
   assert.equal(tasks.get(task_id).state, 'wake_failed')
   assert.equal(sent.length, 2)
+  const db = new Tasks(join(dir, 'tasks.sqlite'))
+  const job = await db.create(process.cwd(), true, 'edit', 'test')
+  now += 15000
+  assert.equal(await runCli(dir, ['task', 'wake', job.task_id]), 2)
+  assert.equal(db.get(job.task_id).state, 'wake_failed')
+  fail = false
+  await db.claim()
+  now += 15000
+  assert.equal(await runCli(dir, ['task', 'send', job.task_id, 'update']), 0)
+  assert.match(db.get(job.task_id).activity.at(-1), /wake_delivered/)
+  assert.equal(db.get(job.task_id).state, 'accepted')
 })
 
 test('missing client JSON explains setup and retry without starting OAuth', (t) => {
@@ -189,4 +204,84 @@ echo "$*" >> "${log}"
   assert.equal(missing.status, 1)
   assert.match(missing.stderr, /gcloud CLI/)
   assert.match(missing.stderr, /gmail\.googleapis\.com/)
+})
+
+test('shutdown cancels a stalled Gmail request and records the failed wake', { timeout: 5000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gmail-drain-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'gmail.json'), JSON.stringify({
+    client_id: 'fixture', client_secret: 'fixture', refresh_token: 'fixture',
+    to: 'user@example.com',
+  }), { mode: 0o600 })
+  let aborted = false
+  t.mock.method(globalThis, 'fetch', async (_, { signal }) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => {
+      aborted = true
+      reject(signal.reason)
+    }, { once: true })),
+  )
+  const tasks = new Tasks(':memory:', gmail(dir))
+  const { task_id } = await tasks.create(dir, true, 'review', 'wait')
+  await tasks.drain()
+  assert.equal(aborted, true)
+  assert.equal(tasks.get(task_id).state, 'wake_failed')
+})
+
+function fixtureMailbox(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'gemini-mail-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'gmail.json'), JSON.stringify({
+    client_id: 'fixture', client_secret: 'fixture', refresh_token: 'fixture',
+    to: 'test@example.com',
+  }), { mode: 0o600 })
+  return dir
+}
+
+test('concurrent task notifications share one Gmail send and settle each job', async t => {
+  const dir = fixtureMailbox(t)
+  let sends = 0
+  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/token')
+    ? Response.json({access_token: 'fixture'})
+    : Response.json({id: String(++sends)}))
+  const tasks = new Tasks(':memory:', gmail(dir))
+  const jobs = await Promise.all(['a', 'b', 'c'].map(text => tasks.create(dir, true, 'review', text)))
+  await tasks.drain()
+  assert.equal(sends, 1)
+  for (const job of jobs) assert.equal(tasks.status(job.task_id).state, 'wake_delivered')
+})
+
+test('Gmail retries explicit throttling once and never retries ambiguous delivery', async t => {
+  const dir = fixtureMailbox(t)
+  const send = gmail(dir)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const responses = [429, 200, 403, 403, 500, 0]
+  let count = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/token')) return Response.json({access_token:'fixture'})
+    now += 15000
+    const status = responses[count++]
+    if (!status) throw Error('connection lost')
+    if (status === 200) return Response.json({id:'ok'})
+    return Response.json({error:{errors:[{reason:'userRateLimitExceeded'}]}}, {status})
+  })
+  await send()
+  assert.equal(count, 2)
+  await assert.rejects(send(), /403/)
+  assert.equal(count, 4)
+  await assert.rejects(send(), /500/)
+  assert.equal(count, 5)
+  await assert.rejects(send(), /connection lost/)
+  assert.equal(count, 6)
+})
+
+test('independent Gmail senders share recipient spacing and waiting is cancellable', async t => {
+  const dir = fixtureMailbox(t)
+  let sends = 0
+  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/token')
+    ? Response.json({access_token: 'fixture'})
+    : Response.json({id: String(++sends)}))
+  await gmail(dir)()
+  await assert.rejects(gmail(dir)(AbortSignal.timeout(150)), {name:'AbortError'})
+  assert.equal(sends, 1)
 })

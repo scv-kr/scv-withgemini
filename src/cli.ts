@@ -1,7 +1,9 @@
-import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { projectRoot } from './workspace.js'
 import { gmail } from './gmail.js'
-import { Tasks, terminal } from './tasks.js'
+import { retryBusy, Tasks, terminal } from './tasks.js'
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name)
@@ -12,42 +14,42 @@ function flag(args: string[], name: string): string | undefined {
 
 export async function runCli(dir: string, argv: string[]): Promise<number> {
   const [group, sub, ...rest] = argv
-  const tasks = new Tasks(join(dir, 'tasks.sqlite'), gmail(dir))
+  const notify = gmail(dir)
+  const project = await projectRoot()
+  const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), project, notify)
+  if (group === 'project' && sub === 'move') {
+    if (rest.length !== 2 || rest[0] !== '--from')
+      throw Error('Usage: scv-withgemini project move --from /previous/project')
+    console.log(JSON.stringify(await tasks.moveProject(rest[1])))
+    return 0
+  }
   if (group === 'task') {
     if (sub === 'list') {
       const state = flag(rest, '--state')
       const limitRaw = flag(rest, '--limit')
       const limit = limitRaw ? Number(limitRaw) : 0
-      const jobs = tasks
-        .all()
-        .filter(
-          (t) =>
-            !state ||
-            (state === 'active'
-              ? !terminal(t.state)
-              : state === 'terminal'
-                ? terminal(t.state)
-                : t.state === state),
-        )
-        .slice(limit > 0 ? -limit : 0)
+      const jobs = await retryBusy(() => tasks.list(state, limit, true))
       if (!jobs.length) {
         console.log('No tasks.')
         return 0
       }
       for (const t of jobs) {
+        const queue = t.queue_position ? '  #' + t.queue_position : ''
+        const wait = t.waiting_reason ? '  ' + t.waiting_reason + ' ' + t.waiting_secs + 's' : ''
+        const warning = t.stalled ? '  stalled ' + t.idle_secs + 's' : ''
         console.log(
-          `${t.id}  ${t.state.padEnd(14)}  ${t.kind.padEnd(6)}  ${t.updated_at}  ${t.workspace}`,
+          `${t.id}  ${t.state.padEnd(14)}  ${t.kind.padEnd(6)}  ${t.updated_at}  ${t.workspace}${queue}${wait}${warning}${t.stale_wake ? '  unclaimed ' + t.unclaimed_secs + 's' : ''}`,
         )
       }
       return 0
     }
     if (sub === 'status' && rest[0]) {
-      const t = tasks.get(rest[0])
-      console.log(JSON.stringify(t, null, 2))
+      const task = await retryBusy(() => tasks.get(rest[0]))
+      console.log(JSON.stringify({ ...task, ...await retryBusy(() => tasks.metrics(task)) }, null, 2))
       return 0
     }
     if (sub === 'result' && rest[0]) {
-      const t = tasks.get(rest[0])
+      const t = await retryBusy(() => tasks.info(rest[0]))
       if (!terminal(t.state)) {
         console.error(`Task ${t.id} is not finished (state: ${t.state})`)
         return 3
@@ -56,39 +58,41 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       return t.state === 'completed' ? 0 : 3
     }
     if (sub === 'send' && rest[0] && rest.length >= 2) {
-      const t = tasks.get(rest[0])
+      const t = await retryBusy(() => tasks.info(rest[0]))
       const text = rest.slice(1).join(' ').trim()
       if (!text) throw Error('Empty message')
-      const seq = tasks.message(t, 'owner', text)
-      const wake = tasks.wake(t)
-      console.log(JSON.stringify({ id: t.id, seq, state: t.state, wake: wake.wake }))
-      return 0
+      const seq = await retryBusy(() => tasks.message(t, 'owner', text))
+      const { state, wake } = await tasks.wakeAndWait(t)
+      console.log(JSON.stringify({ id: t.id, seq, state, wake }))
+      return wake.outcome === 'failed' ? 2 : 0
     }
     if (sub === 'wake' && rest[0]) {
-      const out = tasks.wake(tasks.get(rest[0]))
-      console.log(JSON.stringify({ task_id: out.task_id, state: out.state, wake_message: out.wake_message }))
-      return 0
+      const out = await tasks.wakeAndWait(await retryBusy(() => tasks.info(rest[0])))
+      console.log(JSON.stringify(out))
+      return out.wake.outcome === 'failed' ? 2 : 0
     }
     if (sub === 'cancel' && rest[0]) {
-      const t = tasks.cancel(rest[0])
+      const t = await retryBusy(() => tasks.cancel(rest[0]))
       console.log(JSON.stringify({ id: t.id, state: t.state }))
       return 0
     }
     if (sub === 'watch' && rest[0]) {
       const id = rest[0]
       const timeoutSecs = Number(flag(rest.slice(1), '--timeout-secs') ?? 300)
+      if (!Number.isFinite(timeoutSecs)) throw Error('Invalid --timeout-secs')
       const deadline = Date.now() + Math.max(timeoutSecs, 1) * 1000
-      let actIdx = 0
-      let msgIdx = 0
+      let cursor = { activity: 0, messages: 0 }
       for (;;) {
-        const t = tasks.get(id)
-        while (actIdx < t.activity.length) {
-          console.log(`[activity] ${t.activity[actIdx++]}`)
-        }
-        while (msgIdx < t.messages.length) {
-          const m = t.messages[msgIdx++]
+        const {
+          task: t,
+          activity,
+          messages,
+          next_cursor,
+        } = await retryBusy(() => tasks.updates(id, cursor, -1))
+        cursor = next_cursor
+        for (const line of activity.lines) console.log(`[activity] ${line}`)
+        for (const m of messages)
           console.log(`[${m.actor} #${m.seq}] ${m.text}`)
-        }
         if (terminal(t.state)) {
           if (t.result) console.log(JSON.stringify(t.result, null, 2))
           return t.state === 'completed' ? 0 : 3
@@ -105,8 +109,10 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     )
   }
   if (group === 'check') {
-    const ws = flag(rest, '--workspace')
-    if (!ws) throw Error('Missing --workspace <path>')
+    const path = flag(rest, '--workspace')
+    if (!path) throw Error('Missing --workspace <path>')
+    const ws = await realpath(path).catch(() => resolve(path))
+    if (await projectRoot(ws) !== project) throw Error('Workspace belongs to another project')
     if (sub === 'set') {
       const name = flag(rest, '--name')
       if (!name) throw Error('Missing --name <name>')
@@ -114,23 +120,23 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       if (sep === -1 || sep + 1 >= rest.length)
         throw Error('Missing command after --')
       const timeoutRaw = flag(rest.slice(0, sep), '--timeout-secs')
-      const saved = tasks.setCheck(
+      const saved = await retryBusy(() => tasks.setCheck(
         ws,
         name,
         rest.slice(sep + 1),
         timeoutRaw ? Number(timeoutRaw) : 120,
-      )
+      ))
       console.log(JSON.stringify(saved, null, 2))
       return 0
     }
     if (sub === 'list') {
-      console.log(JSON.stringify(tasks.listChecks(ws), null, 2))
+      console.log(JSON.stringify(await retryBusy(() => tasks.listChecks(ws)), null, 2))
       return 0
     }
     if (sub === 'remove') {
       const name = flag(rest, '--name')
       if (!name) throw Error('Missing --name <name>')
-      const removed = tasks.removeCheck(ws, name)
+      const removed = await retryBusy(() => tasks.removeCheck(ws, name))
       console.log(JSON.stringify({ removed }))
       return removed ? 0 : 1
     }
@@ -140,7 +146,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
   }
   if (group === 'rules') {
     if (sub === 'show') {
-      console.log(JSON.stringify(tasks.getRules(), null, 2))
+      console.log(JSON.stringify(await retryBusy(() => tasks.getRules()), null, 2))
       return 0
     }
     if (sub === 'set') {
@@ -152,7 +158,7 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
         throw Error(
           'Specify --text <text>, --clear-text, --branch <name>, or --clear-branch',
         )
-      console.log(JSON.stringify(tasks.setRules({ text, branch }), null, 2))
+      console.log(JSON.stringify(await retryBusy(() => tasks.setRules({ text, branch })), null, 2))
       return 0
     }
     throw Error(
@@ -161,3 +167,67 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
   }
   return -1
 }
+
+export const usage = `scv-withgemini 사용법
+  scv-withgemini                  stdio MCP 서버 시작
+  scv-withgemini setup            연결 안내
+  scv-withgemini --help           명령 목록 (-h, help)
+  scv-withgemini gmail-setup [PROJECT_ID]
+  scv-withgemini gmail-login CLIENT_JSON RECIPIENT
+  scv-withgemini gmail-status
+  scv-withgemini project move --from /previous/project
+  scv-withgemini task list [--state STATE] [--limit N]
+  scv-withgemini task status <id>
+  scv-withgemini task watch <id> [--timeout-secs N]
+  scv-withgemini task result <id>
+  scv-withgemini task send <id> <text>
+  scv-withgemini task wake <id>
+  scv-withgemini task cancel <id>
+  scv-withgemini check set --workspace PATH --name NAME [--timeout-secs N] -- COMMAND
+  scv-withgemini check list --workspace PATH
+  scv-withgemini check remove --workspace PATH --name NAME
+  scv-withgemini rules show
+  scv-withgemini rules set [--text TEXT|--clear-text] [--branch NAME|--clear-branch]
+
+설정 안내 보기
+  npx --allow-git=all -y github:scv-kr/scv-withgemini setup`
+
+export const setupGuide = `scv-withgemini 연결 안내
+이 명령은 안내만 표시합니다.
+
+1. Linux에서 Node.js 22.13 이상, npm, Git을 준비하세요.
+   Quick Tunnel에는 cloudflared가 필요합니다. 고정 주소를 쓰면 HTTPS를
+   127.0.0.1:18787로 전달하고 GEMINI_PUBLIC_ORIGIN에 경로 없는 주소를 지정하세요.
+   예시로 GEMINI_PUBLIC_ORIGIN=https://gemini.example.com 을 사용할 수 있습니다.
+   GEMINI_LOCAL_PORT를 바꾸면 전달 포트도 맞추세요.
+2. agy에 등록하고 해당 프로젝트 폴더에서 시작하세요.
+   agy mcp add scv-withgemini npx --allow-git=all -y github:scv-kr/scv-withgemini
+   다른 stdio 클라이언트에는 다음과 같이 등록하세요.
+     command = npx
+     args = ["--allow-git=all", "-y", "github:scv-kr/scv-withgemini"]
+   작업과 규칙은 가장 가까운 Git 루트별로 구분합니다. Git 밖에서는 실행 폴더를 사용합니다.
+   기존 전역 규칙은 자동 적용되지 않습니다. 프로젝트별로 rules set과 rules show를 사용하세요.
+   Gemini는 공유 대기열에서 한 번에 한 작업을 처리합니다.
+   같은 설정의 클라이언트는 서버와 터널을 공유합니다. 설정을 변경하면 모두 재시작하세요.
+   편집 작업의 명령 실행 권한은 기본적으로 꺼져 있고 OS 샌드박스가 없습니다.
+     GEMINI_ALLOW_CHECKS=1  사전 등록한 검사 실행
+     GEMINI_ALLOW_SHELL=1   원격 셸 명령 실행
+3. ~/.scv-withgemini/connection.json의 /mcp URL을 Gemini 맞춤 커넥터에 등록하세요.
+   승인 페이지와 콜백 호스트를 확인한 후 approvalKey를 입력하세요. 키를 공유하지 마세요.
+   고정 주소로 연결한 뒤 GEMINI_LOCK_REGISTRATION=1로 추가 등록을 막을 수 있습니다.
+   Quick Tunnel은 재시작할 때 새 주소로 다시 등록해야 합니다.
+4. Gemini에 get_assignment 호출을 요청하세요. 작업이 없으면 {"task":null}을 반환합니다.
+5. 선택 사항으로 Gmail 커넥터를 연결하고 gmail-setup, gmail-login을 실행한 뒤
+   MCP를 재시작하세요. 발신자와 제목 SCV Gemini wake를 모두 확인하고
+   메일 본문 대신 get_assignment로 작업을 받도록 설정하세요.
+
+6. 로컬 MCP에서 task_create를 호출합니다. 현재 프로젝트의 절대 경로를 사용하세요.
+   {"assistant":"gemini-agent","kind":"review","workspace":"/absolute/project","instructions":"최근 커밋 검토"}
+   기본 사본은 .scv-withgemini/gemini-agent에 생성합니다. workspace_exact=true는 지정한 폴더를 직접 사용합니다.
+   진행 상황은 task_get에 updates_only=true와 이전 next_cursor를 after로 전달해 확인합니다.
+   wake_delivered는 Gmail API가 요청을 수락한 상태입니다. 작업 수락은 accepted로 표시됩니다.
+   wake_failed이면 gmail-status와 발신 계정 설정을 확인하세요. 중복 발송을 피하려면
+   받은편지함과 트리거를 확인한 뒤 task wake <id>로 재시도하세요.
+
+업데이트 전 모든 클라이언트와 작업 CLI를 종료하고 tasks.sqlite를 백업하세요.
+도구 변경 안내가 뜨면 커넥터를 다시 연결하고 새 세션을 시작하세요.`

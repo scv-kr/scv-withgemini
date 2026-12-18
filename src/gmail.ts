@@ -4,7 +4,10 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
+import { retryBusy } from './tasks.js'
 
 const scope = 'https://www.googleapis.com/auth/gmail.send'
 const client = z.object({
@@ -72,12 +75,12 @@ Then authorize locally:
 scv-withgemini gmail-login /absolute/path/to/client_secret.json receiver@example.com`
 }
 
-async function token(fields: Record<string, string>) {
+async function token(fields: Record<string, string>, signal?: AbortSignal) {
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     body: new URLSearchParams(fields),
     redirect: 'error',
-    signal: AbortSignal.timeout(15000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
   })
   if (!response.ok)
     throw Error(
@@ -188,6 +191,42 @@ scv-withgemini gmail-login "/mnt/c/Users/사용자명/Downloads/client_secret_�
   }
 }
 
+const sendInterval = 15000
+
+async function reserveSend(dir: string, target: string, signal?: AbortSignal) {
+  const db = new DatabaseSync(join(dir, 'wake.sqlite'))
+  try {
+    await retryBusy(() => db.exec(
+      'CREATE TABLE IF NOT EXISTS attempts(target TEXT PRIMARY KEY, at INTEGER NOT NULL)',
+    ), signal)
+    for (;;) {
+      const wait = await retryBusy(() => {
+        const now = Date.now()
+        const result = db.prepare(`INSERT INTO attempts VALUES (?,?)
+          ON CONFLICT(target) DO UPDATE SET at=excluded.at WHERE attempts.at<=?`)
+          .run(target, now, now - sendInterval)
+        if (result.changes) return 0
+        const row = db.prepare('SELECT at FROM attempts WHERE target=?').get(target)!
+        return Math.max(1, Number(row.at) + sendInterval - now)
+      }, signal)
+      if (!wait) return
+      await delay(wait, undefined, { signal })
+    }
+  } finally {
+    db.close()
+  }
+}
+
+async function limited(response: Response) {
+  if (response.status === 429) return true
+  if (response.status !== 403) return false
+  const body = await response.json().catch(() => null)
+  const errors = body?.error?.errors
+  return Array.isArray(errors) && errors.some(
+    item => item?.reason === 'rateLimitExceeded' || item?.reason === 'userRateLimitExceeded',
+  )
+}
+
 export function gmail(dir: string) {
   const path = filename(dir)
   const stat = lstatSync(path, { throwIfNoEntry: false })
@@ -208,24 +247,38 @@ export function gmail(dir: string) {
       '',
     ].join('\r\n'),
   ).toString('base64url')
-  return async () => {
-    const grant = await token({ ...credentials, grant_type: 'refresh_token' })
+  const target = createHash('sha256').update(to.toLowerCase()).digest('hex')
+  async function send(signal?: AbortSignal) {
+    const grant = await token({ ...credentials, grant_type: 'refresh_token' }, signal)
     if (typeof grant.access_token !== 'string' || !grant.access_token)
       throw Error('Missing Gmail access token')
-    const response = await fetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-      {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(20000),
-        headers: {
-          Authorization: 'Bearer ' + grant.access_token,
-          'Content-Type': 'application/json',
+    for (let attempt = 0; ; attempt++) {
+      await reserveSend(dir, target, signal)
+      const timeout = AbortSignal.timeout(20000)
+      const response = await fetch(
+        'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+        {
+          method: 'POST',
+          redirect: 'error',
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          headers: {
+            Authorization: 'Bearer ' + grant.access_token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ raw }),
         },
-        body: JSON.stringify({ raw }),
-      },
-    )
-    if (!response.ok || !(await response.json()).id)
-      throw Error('Gmail send failed (' + response.status + ')')
+      )
+      if (response.ok && (await response.json()).id) return
+      const retry = attempt === 0 && await limited(response)
+      if (!response.bodyUsed) await response.body?.cancel()
+      if (!retry) throw Error('Gmail send failed (' + response.status + ')')
+    }
   }
+  let pending: Promise<void> | undefined
+  function notify(signal?: AbortSignal) {
+    return pending ??= delay(35, undefined, { signal })
+      .finally(() => { pending = undefined })
+      .then(() => send(signal))
+  }
+  return Object.assign(notify, { target })
 }
