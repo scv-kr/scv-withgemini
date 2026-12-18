@@ -13,6 +13,7 @@ import {
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { developer } from './mcp.js'
 import { gmail, login, setup } from './gmail.js'
+import { runCli } from './cli.js'
 import { Tasks } from './tasks.js'
 import { quickTunnel } from './tunnel.js'
 import { application, nonce, publicOrigin } from './http.js'
@@ -52,10 +53,20 @@ if (command) {
   } else if (command === 'gmail-status') {
     console.log(gmail(dir) ? 'Gmail configured' : 'Gmail not configured')
   } else {
-    console.error(
-      'Usage: scv-withgemini [gmail-setup [PROJECT_ID] | gmail-login CLIENT_JSON RECIPIENT | gmail-status]',
-    )
-    process.exitCode = 1
+    try {
+      const code = await runCli(dir, process.argv.slice(2))
+      if (code === -1) {
+        console.error(
+          'Usage: scv-withgemini [gmail-setup [PROJECT_ID] | gmail-login CLIENT_JSON RECIPIENT | gmail-status | task ... | check ... | rules ...]',
+        )
+        process.exitCode = 1
+      } else {
+        process.exitCode = code
+      }
+    } catch (e) {
+      console.error((e as Error).message)
+      process.exitCode = 1
+    }
   }
   process.exit(process.exitCode ?? 0)
 }
@@ -97,11 +108,15 @@ try {
     ? publicOrigin(fixed)
     : await quickTunnel(address.port, controller.signal, stop)
   const key = nonce()
+  const allowShell =
+    process.env.GEMINI_ALLOW_SHELL === '1' ||
+    process.env.GEMINI_ALLOW_SHELL === 'true'
   app = application(
     origin,
     key,
     tasks,
     fixed ? join(dir, 'oauth.json') : undefined,
+    allowShell,
   )
   const tmp = config + '.' + process.pid
   writeFileSync(

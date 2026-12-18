@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { workspace } from './workspace.js'
 
@@ -24,7 +26,24 @@ export type Job = {
   seen: number
   wakeId?: string
 }
+export type CheckDef = {
+  workspace: string
+  name: string
+  argv: string[]
+  timeout_secs: number
+}
+export type Rules = {
+  text: string | null
+  branch: string | null
+}
 export type Notify = () => Promise<void>
+function normWorkspace(path: string) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
+  }
+}
 export class Tasks {
   private db: DatabaseSync
   constructor(
@@ -32,9 +51,11 @@ export class Tasks {
     private notify?: Notify,
   ) {
     this.db = new DatabaseSync(file)
-    this.db.exec(
-      'CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL)',
-    )
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS checks(workspace TEXT NOT NULL, name TEXT NOT NULL, argv TEXT NOT NULL, timeout_secs INTEGER NOT NULL, PRIMARY KEY(workspace, name));
+      CREATE TABLE IF NOT EXISTS rules(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `)
   }
   all() {
     return this.db
@@ -137,10 +158,93 @@ export class Tasks {
     t.state = 'accepted'
     t.seen = t.messages.length
     this.save(t, resumed ? 'resumed' : 'accepted')
+    const rules = this.getRules()
+    const checks = this.listChecks(t.workspace).map((c) => c.name)
     return {
       task: t,
       resumed,
       access: t.kind === 'edit' ? 'read_write' : 'read_only',
+      ...(rules.text || rules.branch ? { rules } : {}),
+      ...(checks.length ? { checks } : {}),
     }
+  }
+  setCheck(
+    workspacePath: string,
+    name: string,
+    argv: string[],
+    timeoutSecs = 120,
+  ): CheckDef {
+    if (!name.trim() || !argv.length) throw Error('Invalid check definition')
+    const ws = normWorkspace(workspacePath)
+    const timeout_secs = Math.min(Math.max(Math.trunc(timeoutSecs), 1), 3600)
+    this.db
+      .prepare(
+        'INSERT INTO checks VALUES (?,?,?,?) ON CONFLICT(workspace, name) DO UPDATE SET argv=excluded.argv, timeout_secs=excluded.timeout_secs',
+      )
+      .run(ws, name, JSON.stringify(argv), timeout_secs)
+    return { workspace: ws, name, argv, timeout_secs }
+  }
+  listChecks(workspacePath: string): CheckDef[] {
+    const ws = normWorkspace(workspacePath)
+    return this.db
+      .prepare(
+        'SELECT workspace, name, argv, timeout_secs FROM checks WHERE workspace=? ORDER BY name',
+      )
+      .all(ws)
+      .map((r) => ({
+        workspace: String(r.workspace),
+        name: String(r.name),
+        argv: JSON.parse(String(r.argv)) as string[],
+        timeout_secs: Number(r.timeout_secs),
+      }))
+  }
+  getCheck(workspacePath: string, name: string): CheckDef | null {
+    const ws = normWorkspace(workspacePath)
+    const r = this.db
+      .prepare(
+        'SELECT workspace, name, argv, timeout_secs FROM checks WHERE workspace=? AND name=?',
+      )
+      .get(ws, name)
+    if (!r) return null
+    return {
+      workspace: String(r.workspace),
+      name: String(r.name),
+      argv: JSON.parse(String(r.argv)) as string[],
+      timeout_secs: Number(r.timeout_secs),
+    }
+  }
+  removeCheck(workspacePath: string, name: string): boolean {
+    const ws = normWorkspace(workspacePath)
+    const info = this.db
+      .prepare('DELETE FROM checks WHERE workspace=? AND name=?')
+      .run(ws, name)
+    return Number(info.changes) > 0
+  }
+  getRules(): Rules {
+    const rows = this.db.prepare('SELECT key, value FROM rules').all()
+    const map = new Map(rows.map((r) => [String(r.key), String(r.value)]))
+    return {
+      text: map.get('text') ?? null,
+      branch: map.get('branch') ?? null,
+    }
+  }
+  setRules(patch: { text?: string | null; branch?: string | null }): Rules {
+    const put = (key: string, val: string | null | undefined) => {
+      if (val === undefined) return
+      if (val === null || !val.trim()) {
+        this.db.prepare('DELETE FROM rules WHERE key=?').run(key)
+      } else {
+        if (key === 'text' && Buffer.byteLength(val) > 8192)
+          throw Error('Rules text exceeds 8 KiB')
+        this.db
+          .prepare(
+            'INSERT INTO rules VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+          )
+          .run(key, val.trim())
+      }
+    }
+    put('text', patch.text)
+    put('branch', patch.branch)
+    return this.getRules()
   }
 }

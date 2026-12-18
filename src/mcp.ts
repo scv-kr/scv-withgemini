@@ -5,7 +5,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { InMemoryTaskStore } from '@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'
 import { z } from 'zod'
 import { Tasks, assistant, terminal, type Job } from './tasks.js'
-import { read, write, list } from './workspace.js'
+import {
+  read,
+  write,
+  list,
+  globFiles,
+  searchFiles,
+  gitInfo,
+  currentBranch,
+  runExec,
+} from './workspace.js'
 
 const str = z.string().min(1)
 const who = z.literal(assistant)
@@ -34,7 +43,7 @@ function tool<S extends z.ZodRawShape>(
 
 export function developer(tasks: Tasks) {
   const server = new McpServer(
-    { name: 'scv-withgemini', version: '0.1.0' },
+    { name: 'scv-withgemini', version: '0.1.1' },
     {
       capabilities: {
         tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
@@ -277,8 +286,11 @@ export function developer(tasks: Tasks) {
   return server
 }
 
-export function remote(tasks: Tasks) {
-  const server = new McpServer({ name: 'gemini-workspace', version: '0.1.0' })
+export function remote(
+  tasks: Tasks,
+  options: { allowShell?: boolean } = {},
+) {
+  const server = new McpServer({ name: 'gemini-workspace', version: '0.1.1' })
   tool(
     server,
     'get_assignment',
@@ -326,6 +338,88 @@ export function remote(tasks: Tasks) {
     }),
   )
   claimed(
+    'glob_files',
+    'Find workspace files matching a glob pattern.',
+    {
+      pattern: str,
+      path: str.optional(),
+      max_results: count.min(1).max(500).optional(),
+    },
+    (t, a) => globFiles(t.workspace, a.pattern, a.path ?? '.', a.max_results ?? 200),
+  )
+  claimed(
+    'search_files',
+    'Search text or regex in workspace files.',
+    {
+      query: str,
+      path: str.optional(),
+      regex: z.boolean().optional(),
+      max_results: count.min(1).max(200).optional(),
+    },
+    (t, a) =>
+      searchFiles(
+        t.workspace,
+        a.query,
+        a.path ?? '.',
+        !!a.regex,
+        a.max_results ?? 50,
+      ),
+  )
+  claimed(
+    'git',
+    'Inspect workspace git status, diff, or log (read-only).',
+    {
+      action: z.enum(['status', 'diff', 'log']),
+      path: str.optional(),
+      staged: z.boolean().optional(),
+      limit: count.min(1).max(50).optional(),
+    },
+    (t, a) =>
+      gitInfo(t.workspace, a.action, {
+        path: a.path,
+        staged: a.staged,
+        limit: a.limit,
+      }),
+  )
+  claimed(
+    'run_check',
+    'Run a pre-registered workspace check (edit tasks only).',
+    { name: str },
+    (t, a) => {
+      if (t.kind !== 'edit') throw Error('Read only')
+      const check = tasks.getCheck(t.workspace, a.name)
+      if (!check) throw Error('Unknown check: ' + a.name)
+      const outcome = runExec(
+        t.workspace,
+        check.argv[0],
+        check.argv.slice(1),
+        check.timeout_secs,
+      )
+      tasks.save(t, `check ${a.name} exit=${outcome.exit_code}`)
+      return { name: a.name, ...outcome }
+    },
+  )
+  if (options.allowShell) {
+    claimed(
+      'run_command',
+      'Run a shell command in the workspace (opt-in via GEMINI_ALLOW_SHELL).',
+      {
+        command: str.max(4000),
+        timeout_secs: count.min(1).max(300).optional(),
+      },
+      (t, a) => {
+        const outcome = runExec(
+          t.workspace,
+          '/bin/sh',
+          ['-c', a.command],
+          a.timeout_secs ?? 60,
+        )
+        tasks.save(t, `command exit=${outcome.exit_code}`)
+        return outcome
+      },
+    )
+  }
+  claimed(
     'write_file',
     'Write a UTF-8 file for an edit task.',
     { path: str, content: z.string() },
@@ -369,10 +463,21 @@ export function remote(tasks: Tasks) {
         .optional(),
     },
     (t, a) => {
-      t.result = a
+      const rules = tasks.getRules()
+      let branch_warning: string | undefined
+      if (rules.branch) {
+        const actual = currentBranch(t.workspace)
+        if (actual && actual !== rules.branch)
+          branch_warning = `Branch mismatch: expected ${rules.branch}, got ${actual}`
+      }
+      t.result = branch_warning ? { ...a, branch_warning } : a
       t.state = 'completed'
-      tasks.save(t, t.state)
-      return { task_id: t.id, state: t.state }
+      tasks.save(t, branch_warning ? `${t.state} (${branch_warning})` : t.state)
+      return {
+        task_id: t.id,
+        state: t.state,
+        ...(branch_warning ? { branch_warning } : {}),
+      }
     },
   )
   return server

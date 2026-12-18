@@ -40,6 +40,7 @@ export function application(
   key: string,
   tasks: Tasks,
   oauthFile?: string,
+  allowShell = false,
 ) {
   const app = express()
   app.disable('x-powered-by')
@@ -236,7 +237,7 @@ export function application(
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
       })
-      const server = remote(tasks)
+      const server = remote(tasks, { allowShell })
       res.on('close', () => void server.close())
       await server.connect(transport)
       await transport.handleRequest(req, res, req.body)
