@@ -52,6 +52,8 @@ export async function checkContract(child, workspace) {
       workspace,
     })
     const task_id = opened.result.structuredContent.task_id
+    const direct = await call('task_wait', { task_id, timeout_secs: 0 })
+    assert.equal(direct.result?.structuredContent?.timed_out, true, JSON.stringify(direct))
     const wait = await request('tools/call', {
       name: 'task_wait',
       arguments: { task_id, timeout_secs: 0 },
@@ -64,5 +66,8 @@ export async function checkContract(child, workspace) {
     const done = await request('tasks/result', { taskId })
     assert.equal(done.result.structuredContent.timed_out, true)
     await call('task_cancel', { id: task_id })
+    const closed = await call('task_wait', { task_id, timeout_secs: 1 })
+    assert.equal(closed.result.structuredContent.state, 'cancelled')
+    assert.equal(closed.result.structuredContent.timed_out, false)
   }
 }

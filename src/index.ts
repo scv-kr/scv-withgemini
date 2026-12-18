@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { started, useUpdate } from './update.js'
 import { InMemoryTaskStore } from '@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'
 import { attach, serve } from './service.js'
 import { homedir } from 'node:os'
@@ -22,8 +23,9 @@ if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
   if (!info.isDirectory() || info.mode & 0o077)
     throw Error('Expected private ~/.scv-withgemini directory')
   const [command, path, to] = args
-  if (!command) await start()
-  else if (command === '--http-service' && args.length === 1) await serve(dir)
+  if (!command) {
+    if (!(await useUpdate(dir))) await start()
+  } else if (command === '--http-service' && args.length === 1) await serve(dir)
   else {
     try {
       if (command === 'gmail-setup' && args.length <= 2) console.log(setup(path))
@@ -46,6 +48,7 @@ if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
 }
 
 async function start() {
+  ;(globalThis as Record<symbol, unknown>)[started] = true
   const notify = gmail(dir)
   const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), await projectRoot(), notify)
   const store = new InMemoryTaskStore()

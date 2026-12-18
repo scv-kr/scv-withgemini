@@ -62,6 +62,10 @@ Open the printed URL on the same machine within five minutes and authorize the s
 
 ## Update
 
+On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withgemini-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withgemini/updates/` if it is newer than the base installation. The launcher waits up to 3 seconds for another updater to release its lock. On timeout or installation failure it keeps the previously available version. If the selected cache entry fails its startup check or import, the launcher starts the base installation. CLI commands do not initiate updates.
+
+Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
+
 1. Close all Gemini MCP clients and task CLI commands. Securely back up `~/.scv-withgemini/tasks.sqlite`. The first database open separates message and activity history and upgrades the schema to version 2 in one transaction. Schema changes roll back on failure. Existing tasks are then assigned to projects by workspace path. Interrupted assignments resume at startup. Legacy global rules remain stored but inactive. Set rules separately in each project.
 2. Restart the local client to rerun the unpinned GitHub package `github:scv-kr/scv-withgemini`. To select a specific revision, append `#<commit-sha>` or `#v<version>`. If already pinned, change the suffix and restart. For a local checkout, run `npm ci` and `npm test` on the new source and start `node dist/index.js`.
 3. Check package versions in the default npm cache with the command below. Several copies may exist. The cache listing alone cannot identify the running commit.
@@ -127,7 +131,7 @@ Local tools include `task_create`, `task_list`, `task_get`, `task_wait`, `task_s
 | Read pending instructions | In compact mode, `message_limit` accepts 1–32 and defaults to 32. Repeat `get_assignment` while `more` or another tool’s `more_owner_updates` is true. Message arrays are capped at 64 KiB, except that a single oversized message is delivered whole. |
 | Follow progress | Start with `task_get`, `id` and `compact=true`. Then pass the last `next_cursor` as `after` with `updates_only=true`. Omit `updates_only` to read the full result. |
 | Page history | Each page includes up to 32 messages. Set `activity_limit` from 1 to 500. Continue while `more=true`. |
-| Wait for completion | Use `task_wait` with `task_id` and optional `timeout_secs` (0–600). Use `task_get` if the client lacks MCP Tasks support. |
+| Wait for completion | Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Direct calls wait 10 seconds by default and cap 31–600 seconds at 30 seconds. A timeout leaves the job running. For an asynchronous handle (default 300s, max 600s), include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`. |
 
 ### Reading files and diffs
 

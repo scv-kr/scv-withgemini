@@ -62,6 +62,10 @@ scv-withgemini gmail-status
 
 ## 업데이트
 
+On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withgemini-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withgemini/updates/` if it is newer than the base installation. The launcher waits up to 3 seconds for another updater to release its lock. On timeout or installation failure it keeps the previously available version. If the selected cache entry fails its startup check or import, the launcher starts the base installation. CLI commands do not initiate updates.
+
+Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
+
 1. 모든 Gemini MCP 클라이언트와 작업 CLI를 종료하고 `~/.scv-withgemini/tasks.sqlite`를 안전한 위치에 백업합니다. 첫 실행 시 메시지와 활동 이력을 분리하고 DB를 버전 2로 변환합니다. 테이블 변환에 실패하면 롤백합니다. 기존 작업은 저장된 작업 경로로 프로젝트에 연결하며 중단되면 다음 실행 때 이어집니다. 기존 전역 규칙은 DB에 남지만 자동 적용되지 않으므로 프로젝트마다 필요한 규칙을 다시 설정하세요.
 2. GitHub 기본 브랜치를 따르는 `github:scv-kr/scv-withgemini`는 클라이언트를 재시작해 다시 실행합니다. 특정 소스를 확실히 사용하려면 패키지 뒤에 `#<commit-sha>` 또는 `#v<version>`을 붙입니다. 이미 고정했다면 해당 값을 변경하고 재시작합니다. 로컬 소스 설치는 새 소스에서 `npm ci`와 `npm test`를 실행하고 `node dist/index.js`로 시작합니다.
 3. 아래 명령으로 기본 npm 캐시에 있는 설치본의 버전을 확인합니다. 여러 결과가 있으면 등록한 패키지와 대조합니다. 캐시 목록만으로 실행 중인 커밋을 특정할 수 없습니다.
@@ -127,7 +131,7 @@ scv-withgemini rules show
 | 미확인 지시 확인 | `compact: true`에서 `message_limit`은 1~32개이며 기본값은 32개입니다. `more` 또는 다른 도구의 `more_owner_updates`가 참이면 `get_assignment`를 다시 호출하세요. 메시지 배열은 64KiB까지 반환하며 단독으로 한도를 넘는 메시지는 1개를 온전히 보냅니다. |
 | 진행 확인 | 처음에는 `task_get`에 `id`와 `compact=true`를 전달합니다. 이후 `updates_only=true`와 함께 직전 `next_cursor`를 `after`에 넣습니다. 전체 결과를 읽을 때는 `updates_only`를 뺍니다. |
 | 이력 나누기 | 메시지는 페이지당 최대 32개입니다. `activity_limit`은 1–500입니다. `more=true`이면 다음 커서로 계속 조회합니다. |
-| 완료 대기 | `task_wait`에 `task_id`와 선택 항목 `timeout_secs`(0–600)를 전달합니다. MCP Tasks 미지원 클라이언트는 `task_get`을 사용합니다. |
+| Wait for completion | Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Direct calls wait 10 seconds by default and cap 31–600 seconds at 30 seconds. A timeout leaves the job running. For an asynchronous handle (default 300s, max 600s), include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`. |
 
 ### 파일과 변경 내역 조회
 

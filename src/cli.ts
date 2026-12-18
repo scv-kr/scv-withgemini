@@ -27,7 +27,11 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     if (sub === 'list') {
       const state = flag(rest, '--state')
       const limitRaw = flag(rest, '--limit')
-      const limit = limitRaw ? Number(limitRaw) : 0
+      let limit = 0
+      if (limitRaw !== undefined) {
+        limit = Number(limitRaw)
+        if (!Number.isSafeInteger(limit) || limit < 1) throw Error('Invalid --limit')
+      }
       const jobs = await retryBusy(() => tasks.list(state, limit, true))
       if (!jobs.length) {
         console.log('No tasks.')
@@ -120,11 +124,17 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
       if (sep === -1 || sep + 1 >= rest.length)
         throw Error('Missing command after --')
       const timeoutRaw = flag(rest.slice(0, sep), '--timeout-secs')
+      let timeoutSecs = 120
+      if (timeoutRaw !== undefined) {
+        timeoutSecs = Number(timeoutRaw)
+        if (!Number.isSafeInteger(timeoutSecs) || timeoutSecs < 1)
+          throw Error('Invalid --timeout-secs')
+      }
       const saved = await retryBusy(() => tasks.setCheck(
         ws,
         name,
         rest.slice(sep + 1),
-        timeoutRaw ? Number(timeoutRaw) : 120,
+        timeoutSecs,
       ))
       console.log(JSON.stringify(saved, null, 2))
       return 0

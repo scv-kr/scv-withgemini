@@ -56,7 +56,7 @@ test(
     mkdirSync(workspace)
     const child = spawn(process.execPath, [join(process.cwd(), 'dist/index.js')], {
       cwd: workspace,
-      env: { HOME: dir, PATH: dir, GEMINI_LOCAL_PORT: '0' },
+      env: { SCV_AUTO_UPDATE: '0', HOME: dir, PATH: dir, GEMINI_LOCAL_PORT: '0' },
       stdio: ['pipe', 'pipe', 'inherit'],
     })
     t.after(() => child.kill())
@@ -253,7 +253,7 @@ test(
     const child = spawn(process.execPath, [join(process.cwd(), 'dist/index.js')], {
       cwd: workspace,
       env: {
-        HOME: dir,
+        SCV_AUTO_UPDATE: '0', HOME: dir,
         PATH: emptyBin,
         GEMINI_LOCAL_PORT: '0',
         GEMINI_PUBLIC_ORIGIN: 'https://fixed.example.com/',
@@ -272,7 +272,7 @@ test(
 
     const bad = spawn(process.execPath, ['dist/index.js'], {
       env: {
-        HOME: dir,
+        SCV_AUTO_UPDATE: '0', HOME: dir,
         PATH: emptyBin,
         GEMINI_LOCAL_PORT: '0',
         GEMINI_PUBLIC_ORIGIN: 'http://insecure.example.com',
@@ -399,7 +399,7 @@ test('stdio clients share the same service and reject different permissions', { 
   const config = join(home, '.scv-withgemini/connection.json')
   const start = (shell = '0') => {
     const child = spawn(process.execPath, ['dist/index.js'], {
-      env: { HOME: home, GEMINI_LOCAL_PORT: '0', GEMINI_ALLOW_SHELL: shell,
+      env: { SCV_AUTO_UPDATE: '0', HOME: home, GEMINI_LOCAL_PORT: '0', GEMINI_ALLOW_SHELL: shell,
         GEMINI_PUBLIC_ORIGIN: 'https://fixed.example.com' },
     })
     t.after(() => child.kill())
@@ -461,7 +461,7 @@ test('two project CLIs isolate tasks and rules while Gemini claims one queue', {
   mkdirSync(b)
   execFileSync('git', ['init', '-q'], { cwd: a })
   const bin = join(process.cwd(), 'dist/index.js')
-  const env = { HOME: home, PATH: '/usr/bin:/bin', GEMINI_LOCAL_PORT: '0', GEMINI_PUBLIC_ORIGIN: 'https://example.invalid' }
+  const env = { SCV_AUTO_UPDATE: '0', HOME: home, PATH: '/usr/bin:/bin', GEMINI_LOCAL_PORT: '0', GEMINI_PUBLIC_ORIGIN: 'https://example.invalid' }
   const cli = (cwd, ...args) => execFileSync(process.execPath, [bin, ...args], { cwd, env, encoding: 'utf8' })
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js')
   async function open(cwd) {
@@ -585,7 +585,7 @@ test('project move restores accepted work, rules and checks without merging exis
   mkdirSync(conflict)
   const bin = join(process.cwd(), 'dist/index.js')
   const cli = (cwd, ...args) => execFileSync(process.execPath,[bin,...args],{
-    cwd, encoding:'utf8', env:{HOME:home,PATH:'/usr/bin:/bin'},stdio:'pipe',
+    cwd, encoding:'utf8', env:{SCV_AUTO_UPDATE:'0',HOME:home,PATH:'/usr/bin:/bin'},stdio:'pipe',
   })
   cli(old,'rules','set','--text','keep')
   cli(old,'check','set','--workspace',old,'--name','test','--','echo','ok')
@@ -663,7 +663,7 @@ test(
     const [stdin] = await once(server, 'connection')
     const child = spawn(process.execPath, ['dist/index.js'], {
       env: {
-        HOME: dir,
+        SCV_AUTO_UPDATE: '0', HOME: dir,
         GEMINI_LOCAL_PORT: '0',
         GEMINI_PUBLIC_ORIGIN: 'https://duet.example.com',
       },
@@ -711,7 +711,7 @@ exec /bin/sleep 30
     function launch(options = {}) {
       const child = spawn(process.execPath, ['dist/index.js'], {
         env: {
-          HOME: dir,
+          SCV_AUTO_UPDATE: '0', HOME: dir,
           PATH: dir,
           GEMINI_LOCAL_PORT: '0',
           NODE_OPTIONS: '--require=' + counter,
@@ -761,7 +761,7 @@ test(
     for (const signal of ['SIGTERM', null]) {
       const child = spawn(process.execPath, ['dist/index.js'], {
         env: {
-          HOME: dir,
+          SCV_AUTO_UPDATE: '0', HOME: dir,
           GEMINI_PUBLIC_ORIGIN: 'https://gemini.example.com',
           GEMINI_LOCAL_PORT: port,
         },
@@ -786,7 +786,7 @@ test(
     const dir = scratch(t)
     const child = spawn(process.execPath, ['dist/index.js'], {
       env: {
-        HOME: dir,
+        SCV_AUTO_UPDATE: '0', HOME: dir,
         GEMINI_PUBLIC_ORIGIN: 'https://gemini.example.com',
         GEMINI_LOCAL_PORT: '0',
       },
@@ -813,7 +813,7 @@ echo https://exit.trycloudflare.com >&2
 exec /bin/sleep 10
 `, { mode: 0o700 })
   const child = spawn(process.execPath, ['dist/index.js'], {
-    env: { HOME: dir, PATH: dir, GEMINI_LOCAL_PORT: '0' },
+    env: { SCV_AUTO_UPDATE: '0', HOME: dir, PATH: dir, GEMINI_LOCAL_PORT: '0' },
   })
   t.after(() => child.kill())
   await checkContract(child)
@@ -925,7 +925,7 @@ test('shared service rejects a changed Gmail destination without printing it', {
   }), {mode: 0o600})
   const start = () => {
     const child = spawn(process.execPath, ['dist/index.js'], {
-      env: { HOME: home, GEMINI_LOCAL_PORT: '0', GEMINI_PUBLIC_ORIGIN: 'https://example.invalid' },
+      env: { SCV_AUTO_UPDATE: '0', HOME: home, GEMINI_LOCAL_PORT: '0', GEMINI_PUBLIC_ORIGIN: 'https://example.invalid' },
     })
     t.after(() => child.kill())
     return child

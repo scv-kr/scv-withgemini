@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createReadStream, lstat as statEntry, readFile as readContents } from 'node:fs'
 import {
-  mkdir, realpath, readdir, rename, writeFile, mkdtemp, rm,
+  chmod, mkdir, realpath, readdir, rename, writeFile, mkdtemp, rm,
 } from 'node:fs/promises'
 import { join, resolve, dirname, basename, relative } from 'node:path'
 import { homedir } from 'node:os'
@@ -340,12 +340,14 @@ export async function write(root: string, path: string, content: string) {
   if (file === root || Buffer.byteLength(content) > 1048576)
     throw Error('Invalid file or size')
   await safePath(root, dirname(path), true)
+  const existing = await statIfPresent(file)
   const tmp = join(dirname(file), '.' + basename(file) + randomUUID())
   await writeFile(tmp, content, {
     flag: 'wx',
-    mode: (await statIfPresent(file))?.mode ?? 0o600,
+    mode: existing?.mode ?? 0o600,
   })
   try {
+    if (existing) await chmod(tmp, existing.mode & 0o777)
     await rename(tmp, file)
   } catch (error) {
     await rm(tmp, { force: true })

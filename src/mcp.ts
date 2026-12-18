@@ -56,14 +56,26 @@ function wakeResult(response: ReturnType<Tasks['wake']>, compact?: boolean) {
   return receipt
 }
 
-export function developer(tasks: Tasks, taskStore = new InMemoryTaskStore()) {
+export function developer(tasks: Tasks, store = new InMemoryTaskStore()) {
+  const augmentedWaits = new WeakSet<object>()
   const server = new McpServer(
     { name: 'scv-withgemini', version },
     {
       capabilities: {
         tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
       },
-      taskStore,
+      taskStore: {
+        async createTask(options, id, request, session) {
+          const task = await store.createTask(options, id, request, session)
+          if (request.params?.task) augmentedWaits.add(task)
+          return task
+        },
+        getTask: store.getTask.bind(store),
+        getTaskResult: store.getTaskResult.bind(store),
+        storeTaskResult: store.storeTaskResult.bind(store),
+        updateTaskStatus: store.updateTaskStatus.bind(store),
+        listTasks: store.listTasks.bind(store),
+      },
     },
   )
   tool(
@@ -119,7 +131,7 @@ export function developer(tasks: Tasks, taskStore = new InMemoryTaskStore()) {
   tool(
     server,
     'task_get',
-    'Read status and incremental updates. Use compact=true initially, then updates_only=true with after=next_cursor. Set activity_limit to page history.',
+    'Read status and incremental updates. Use compact=true initially, then updates_only=true with after=next_cursor. Set activity_limit to page history. For the full task.result, call with compact=true and omit updates_only.',
     {
       ...id,
       compact: z.boolean().optional(),
@@ -275,9 +287,9 @@ export function developer(tasks: Tasks, taskStore = new InMemoryTaskStore()) {
     'task_wait',
     {
       description:
-        'Return an MCP task immediately. Use tasks/get and tasks/result.',
+        'Wait for a terminal state. Direct calls default to 10s and cap longer waits at 30s. MCP Tasks default to 300s (max 600s). Use tasks/get and tasks/result for the handle.',
       inputSchema: { task_id: str, timeout_secs: count.max(600).optional() },
-      execution: { taskSupport: 'required' },
+      execution: { taskSupport: 'optional' },
     },
     {
       async createTask(a, { taskStore }) {
@@ -286,7 +298,10 @@ export function developer(tasks: Tasks, taskStore = new InMemoryTaskStore()) {
           ttl: 900000,
           pollInterval: 1000,
         })
-        const end = Date.now() + (a.timeout_secs ?? 300) * 1000
+        const seconds = augmentedWaits.has(task)
+          ? (a.timeout_secs ?? 300)
+          : Math.min(a.timeout_secs ?? 10, 30)
+        const end = Date.now() + seconds * 1000
         const group = waiting.get(a.task_id) ?? new Set<Waiter>()
         waiting.set(a.task_id, group)
         group.add(async (t) => {

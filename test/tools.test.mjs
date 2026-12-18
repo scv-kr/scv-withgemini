@@ -4,16 +4,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   mkdirSync,
   existsSync,
   readdirSync,
   readFileSync,
   mkdtempSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -403,6 +405,37 @@ test('task_wait skips unchanged history and sees cancellation from another conne
   }, CallToolResultSchema)
   assert.equal(result.structuredContent.state, 'cancelled')
   assert.equal(reads.mock.callCount(), 0)
+})
+
+test('task_wait defaults direct calls to 10s while empty task keeps async limits', async (t) => {
+  const file = join(scratch(t), 'tasks.sqlite')
+  const tasks = new Tasks(file)
+  const { task_id } = await tasks.create(scratch(t), true, 'review', 'wait')
+  const store = new InMemoryTaskStore()
+  t.after(() => store.cleanup())
+  const { client } = await connect(t, developer(tasks, store))
+  const { CreateTaskResultSchema, CallToolResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
+  const start = Date.now()
+  const directDefault = await client.callTool({
+    name: 'task_wait', arguments: { task_id },
+  })
+  const elapsed = Date.now() - start
+  assert.equal(directDefault.isError, undefined)
+  assert.equal(directDefault.structuredContent.timed_out, true)
+  assert.ok(elapsed >= 9500 && elapsed < 15000, `expected ~10s default, got ${elapsed}ms`)
+  const { task } = await client.request({
+    method: 'tools/call', params: {
+      name: 'task_wait', arguments: { task_id, timeout_secs: 60 }, task: {},
+    },
+  }, CreateTaskResultSchema)
+  assert.equal(task.status, 'working')
+  tasks.cancel(task_id)
+  await new Promise(resolve => setTimeout(resolve, 400))
+  const done = await client.request({
+    method: 'tasks/result', params: { taskId: task.taskId },
+  }, CallToolResultSchema)
+  assert.equal(done.structuredContent.state, 'cancelled')
+  assert.equal(done.structuredContent.timed_out, false)
 })
 
 test('watch rejects a nonnumeric timeout instead of waiting indefinitely', async (t) => {
@@ -1074,4 +1107,58 @@ test('git fetch refreshes origin refs in the managed project clone', async (t) =
     agent.call('git', { task_id: direct.task_id, action: 'fetch' }),
     /managed clone/,
   )
+})
+
+test('write preserves existing file permissions under restrictive umask', async (t) => {
+  const { write } = await import('../dist/workspace.js')
+  const dir = scratch(t)
+  const prev = process.umask(0o077)
+  t.after(() => process.umask(prev))
+  const text = join(dir, 'note.txt')
+  const script = join(dir, 'run.sh')
+  writeFileSync(text, 'old')
+  chmodSync(text, 0o644)
+  writeFileSync(script, '#!/bin/sh\necho old\n')
+  chmodSync(script, 0o755)
+  await write(dir, 'note.txt', 'new')
+  await write(dir, 'run.sh', '#!/bin/sh\necho new\n')
+  assert.equal(statSync(text).mode & 0o777, 0o644)
+  assert.equal(statSync(script).mode & 0o777, 0o755)
+})
+
+test('CLI rejects invalid --limit and check --timeout-secs values', async (t) => {
+  const home = scratch(t)
+  const dir = join(home, '.scv-withgemini')
+  mkdirSync(dir, { mode: 0o700 })
+  const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), home)
+  await tasks.create(home, true, 'review', 'one')
+  await tasks.create(home, true, 'review', 'two')
+  const bin = resolve('dist/index.js')
+  const env = { HOME: home, PATH: process.env.PATH, SCV_AUTO_UPDATE: '0' }
+  for (const bad of ['oops', '-1', '0', '1.5']) {
+    const out = spawnSync(process.execPath, [bin, 'task', 'list', '--limit', bad], {
+      cwd: home, env, encoding: 'utf8', timeout: 3000,
+    })
+    assert.equal(out.status, 1, `expected failure for --limit ${bad}`)
+    assert.match(out.stderr, /Invalid --limit/)
+  }
+  const chk = spawnSync(process.execPath, [
+    bin, 'check', 'set', '--workspace', home, '--name', 't', '--timeout-secs', '1s', '--', 'echo', 'ok',
+  ], { cwd: home, env, encoding: 'utf8', timeout: 3000 })
+  assert.equal(chk.status, 1)
+  assert.match(chk.stderr, /Invalid --timeout-secs/)
+})
+
+test('result_head does not split surrogate pairs at the 300-character boundary', async (t) => {
+  const dir = scratch(t)
+  const tasks = await Tasks.open(':memory:', dir)
+  await tasks.create(dir, true, 'review', 'emoji')
+  const claimed = await tasks.claim()
+  const job = tasks.info(claimed.task.id)
+  job.result = { summary: 'a'.repeat(299) + '😀' + 'end' }
+  job.state = 'completed'
+  tasks.save(job, 'completed')
+  const listed = tasks.list(undefined, 10, true).find((x) => x.id === job.id)
+  assert.equal(listed.result_head.isWellFormed(), true)
+  assert.equal(listed.result_head, 'a'.repeat(299))
 })
