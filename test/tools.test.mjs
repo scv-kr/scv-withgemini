@@ -12,7 +12,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { once } from 'node:events'
 import { Tasks } from '../dist/tasks.js'
+import { application } from '../dist/http.js'
 import { developer, remote } from '../dist/mcp.js'
 
 function scratch(t) {
@@ -47,6 +49,11 @@ test('glob_files, search_files, git, run_check, rules, and opt-in run_command', 
   writeFileSync(join(dir, 'src/app.ts'), 'export const hello = "world"\n')
   writeFileSync(join(dir, 'README.md'), '# Demo\nhello world\n')
   writeFileSync(join(dir, '.env'), 'SECRET=123\n')
+  writeFileSync(join(dir, 'cert.pem'), 'PRIVATE KEY\n')
+  writeFileSync(join(dir, 'id_rsa'), 'SSH KEY\n')
+  writeFileSync(join(dir, 'client_secret_1.json'), '{"secret":"x"}\n')
+  mkdirSync(join(dir, '.scv-codegraph'))
+  writeFileSync(join(dir, '.scv-codegraph/index.db'), 'hello\n')
   writeFileSync(join(dir, 'node_modules/pkg/index.js'), 'hello\n')
   symlinkSync('/tmp', join(dir, 'link'))
   git('add', 'src/app.ts', 'README.md')
@@ -68,7 +75,11 @@ test('glob_files, search_files, git, run_check, rules, and opt-in run_command', 
 
   const dev = await connect(t, developer(tasks))
   const agentDefault = await connect(t, remote(tasks))
-  const agentShell = await connect(t, remote(tasks, { allowShell: true }))
+  const agentChecks = await connect(t, remote(tasks, { allowChecks: true }))
+  const agentShell = await connect(
+    t,
+    remote(tasks, { allowShell: true, allowChecks: true }),
+  )
 
   const defaultTools = (await agentDefault.client.listTools()).tools.map(
     (x) => x.name,
@@ -76,13 +87,20 @@ test('glob_files, search_files, git, run_check, rules, and opt-in run_command', 
   assert.ok(defaultTools.includes('glob_files'))
   assert.ok(defaultTools.includes('search_files'))
   assert.ok(defaultTools.includes('git'))
-  assert.ok(defaultTools.includes('run_check'))
+  assert.ok(!defaultTools.includes('run_check'))
   assert.ok(!defaultTools.includes('run_command'))
+
+  const checkTools = (await agentChecks.client.listTools()).tools.map(
+    (x) => x.name,
+  )
+  assert.ok(checkTools.includes('run_check'))
+  assert.ok(!checkTools.includes('run_command'))
 
   const shellTools = (await agentShell.client.listTools()).tools.map(
     (x) => x.name,
   )
   assert.ok(shellTools.includes('run_command'))
+  assert.ok(shellTools.includes('run_check'))
 
   // Review task: read-only tools work, run_check rejected
   const rev = await dev.call('task_create', {
@@ -111,6 +129,16 @@ test('glob_files, search_files, git, run_check, rules, and opt-in run_command', 
   assert.ok(searched.matches.some((m) => m.path === 'src/app.ts'))
   assert.ok(!searched.matches.some((m) => m.path.includes('node_modules')))
   assert.ok(!searched.matches.some((m) => m.path === '.env'))
+  assert.ok(!searched.matches.some((m) => m.path.includes('.scv-codegraph')))
+  for (const sensitive of ['cert.pem', 'id_rsa', 'client_secret_1.json']) {
+    await assert.rejects(
+      agentDefault.call('read_files', {
+        task_id: rev.task_id,
+        paths: [sensitive],
+      }),
+      /Restricted/,
+    )
+  }
 
   const status = await agentDefault.call('git', {
     task_id: rev.task_id,
@@ -132,7 +160,7 @@ test('glob_files, search_files, git, run_check, rules, and opt-in run_command', 
   assert.match(log.output, /init/)
 
   await assert.rejects(
-    agentDefault.call('run_check', { task_id: rev.task_id, name: 'ok' }),
+    agentChecks.call('run_check', { task_id: rev.task_id, name: 'ok' }),
     /Read only/,
   )
 
@@ -201,4 +229,53 @@ test('CLI subcommands for rules, check, and task', async (t) => {
   assert.equal(removed.removed, true)
 
   assert.match(run('task', 'list'), /No tasks/)
+})
+
+test('HTTP security: lockRegistration, approve rate limit, and audit logs', async (t) => {
+  const logs = []
+  const app = application(
+    'https://demo.trycloudflare.com',
+    'secret-key',
+    new Tasks(':memory:'),
+    undefined,
+    { lockRegistration: true, onAudit: (line) => logs.push(line) },
+  )
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port
+
+  const reg = await fetch(base + '/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      redirect_uris: ['https://example.invalid/cb'],
+      token_endpoint_auth_method: 'none',
+    }),
+  })
+  assert.equal(reg.status, 400)
+  assert.ok(logs.some((l) => l.includes('register.blocked locked')))
+
+  for (let i = 0; i < 10; i++) {
+    const res = await fetch(base + '/approve', {
+      method: 'POST',
+      body: new URLSearchParams({ id: 'missing', key: 'wrong' }),
+    })
+    assert.equal(res.status, 403)
+  }
+  const limited = await fetch(base + '/approve', {
+    method: 'POST',
+    body: new URLSearchParams({ id: 'missing', key: 'wrong' }),
+  })
+  assert.equal(limited.status, 429)
+  assert.ok(logs.some((l) => l.includes('approve.rate_limited')))
+
+  const unauth = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  assert.equal(unauth.status, 401)
+  assert.ok(logs.some((l) => l.includes('mcp.auth_failed status=401')))
+  assert.ok(!logs.some((l) => l.includes('secret-key')))
 })

@@ -66,16 +66,14 @@ export function workspace(path: string, exact: boolean) {
   return target
 }
 
+const RESTRICTED_NAME =
+  /^\.git$|^\.env($|\.)|^\.ssh$|^\.npmrc$|^\.scv-withgemini$|^\.scv-codegraph$|^\.aws$|^\.gnupg$|^\.netrc$|^\.pypirc$|^id_rsa($|\.)|^id_ed25519($|\.)|client_secret.*\.json$|\.(pem|key)$/i
+
 function safePath(root: string, path: string, mkdir = false) {
   if (path === '.') return root
   let current = root
   for (const part of path.split('/')) {
-    if (
-      !part ||
-      part === '.' ||
-      part === '..' ||
-      /^\.git$|^\.env($|\.)|^\.ssh$|^\.npmrc$|^\.scv-withgemini$/i.test(part)
-    )
+    if (!part || part === '.' || part === '..' || RESTRICTED_NAME.test(part))
       throw Error('Restricted path')
     current = join(current, part)
     if (mkdir && !existsSync(current)) mkdirSync(current)
@@ -88,7 +86,7 @@ function safePath(root: string, path: string, mkdir = false) {
 
 export function list(root: string, path: string) {
   return readdirSync(safePath(root, path), { withFileTypes: true })
-    .filter((e) => e.name !== '.git' && !e.isSymbolicLink())
+    .filter((e) => !RESTRICTED_NAME.test(e.name) && !e.isSymbolicLink())
     .map((e) => ({
       path: join(path, e.name),
       kind: e.isDirectory() ? 'directory' : 'file',
@@ -113,7 +111,6 @@ export function write(root: string, path: string, content: string) {
   return { ok: true }
 }
 
-const RESTRICTED_NAME = /^\.git$|^\.env($|\.)|^\.ssh$|^\.npmrc$|^\.scv-withgemini$/i
 const MAX_OUTPUT = 65536
 
 function clip(text: string) {

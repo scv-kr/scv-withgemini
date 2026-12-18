@@ -1,5 +1,5 @@
 import express from 'express'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js'
@@ -17,6 +17,19 @@ import { remote } from './mcp.js'
 import type { Tasks } from './tasks.js'
 
 export const nonce = () => randomBytes(32).toString('base64url')
+function sameSecret(a: unknown, b: string): boolean {
+  if (typeof a !== 'string') return false
+  const ba = Buffer.from(a)
+  const bb = Buffer.from(b)
+  if (ba.length !== bb.length) return false
+  return timingSafeEqual(ba, bb)
+}
+export type AppOptions = {
+  allowShell?: boolean
+  allowChecks?: boolean
+  lockRegistration?: boolean
+  onAudit?: (line: string) => void
+}
 export function publicOrigin(raw: string) {
   const url = new URL(raw)
   if (
@@ -40,8 +53,15 @@ export function application(
   key: string,
   tasks: Tasks,
   oauthFile?: string,
-  allowShell = false,
+  options: boolean | AppOptions = {},
 ) {
+  const opts: AppOptions =
+    typeof options === 'boolean' ? { allowShell: options } : options
+  const audit = (event: string, detail = '') => {
+    const line = `[audit] ${new Date().toISOString()} ${event}${detail ? ' ' + detail : ''}`
+    if (opts.onAudit) opts.onAudit(line)
+    else console.error(line)
+  }
   const app = express()
   app.disable('x-powered-by')
   const resource = new URL('/mcp', origin)
@@ -50,6 +70,7 @@ export function application(
   const pending = new Map<string, Grant>()
   const codes = new Map<string, Grant>()
   const tokens = new Map<string, Grant>()
+  const approveHits: number[] = []
   const grant = (store: Map<string, Grant>, id: string, client: string) => {
     const g = store.get(id)
     if (!g || g.client !== client || g.until < Date.now())
@@ -123,10 +144,18 @@ export function application(
     clientsStore: {
       getClient: (id) => clients.get(id),
       registerClient(data) {
-        if (clients.size >= 500) throw new InvalidGrantError('Invalid grant')
+        if (opts.lockRegistration) {
+          audit('register.blocked', 'locked')
+          throw new InvalidGrantError('Client registration locked')
+        }
+        if (clients.size >= 500) {
+          audit('register.blocked', 'limit')
+          throw new InvalidGrantError('Invalid grant')
+        }
         const client = { ...data, client_id: nonce() }
         clients.set(client.client_id, client)
         persist()
+        audit('register.ok', `client=${client.client_id.slice(0, 8)}`)
         return client
       },
     },
@@ -210,22 +239,40 @@ export function application(
     '/approve',
     express.urlencoded({ extended: false, limit: '2kb' }),
     (req, res) => {
+      const now = Date.now()
+      while (approveHits.length && approveHits[0] < now - 300000)
+        approveHits.shift()
+      if (approveHits.length >= 10) {
+        audit('approve.rate_limited')
+        res.sendStatus(429)
+        return
+      }
       const g = pending.get(req.body?.id)
-      if (!g || g.until < Date.now() || req.body.key !== key) {
+      if (!g || g.until < now || !sameSecret(req.body?.key, key)) {
+        approveHits.push(now)
+        audit('approve.denied')
         res.sendStatus(403)
         return
       }
       pending.delete(req.body.id)
       const code = nonce()
-      codes.set(code, { ...g, until: Date.now() + 60000 })
+      codes.set(code, { ...g, until: now + 60000 })
       const url = new URL(g.params.redirectUri)
       url.searchParams.set('code', code)
       if (g.params.state) url.searchParams.set('state', g.params.state)
+      audit('approve.ok', `host=${url.hostname}`)
       res.redirect(303, url.href)
     },
   )
   app.post(
     '/mcp',
+    (req, res, next) => {
+      res.on('finish', () => {
+        if (res.statusCode === 401 || res.statusCode === 403)
+          audit('mcp.auth_failed', `status=${res.statusCode}`)
+      })
+      next()
+    },
     requireBearerAuth({
       verifier: provider,
       expectedResource: resource,
@@ -233,11 +280,21 @@ export function application(
     }),
     express.json({ limit: '1mb' }),
     async (req, res) => {
+      const method =
+        typeof req.body?.method === 'string' ? req.body.method : 'unknown'
+      const tool =
+        method === 'tools/call' && typeof req.body?.params?.name === 'string'
+          ? ` tool=${req.body.params.name}`
+          : ''
+      audit('mcp.request', `method=${method}${tool}`)
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
       })
-      const server = remote(tasks, { allowShell })
+      const server = remote(tasks, {
+        allowShell: opts.allowShell,
+        allowChecks: opts.allowChecks,
+      })
       res.on('close', () => void server.close())
       await server.connect(transport)
       await transport.handleRequest(req, res, req.body)

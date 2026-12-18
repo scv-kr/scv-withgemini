@@ -43,7 +43,7 @@ function tool<S extends z.ZodRawShape>(
 
 export function developer(tasks: Tasks) {
   const server = new McpServer(
-    { name: 'scv-withgemini', version: '0.1.1' },
+    { name: 'scv-withgemini', version: '0.1.2' },
     {
       capabilities: {
         tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
@@ -288,9 +288,9 @@ export function developer(tasks: Tasks) {
 
 export function remote(
   tasks: Tasks,
-  options: { allowShell?: boolean } = {},
+  options: { allowShell?: boolean; allowChecks?: boolean } = {},
 ) {
-  const server = new McpServer({ name: 'gemini-workspace', version: '0.1.1' })
+  const server = new McpServer({ name: 'gemini-workspace', version: '0.1.2' })
   tool(
     server,
     'get_assignment',
@@ -381,24 +381,26 @@ export function remote(
         limit: a.limit,
       }),
   )
-  claimed(
-    'run_check',
-    'Run a pre-registered workspace check (edit tasks only).',
-    { name: str },
-    (t, a) => {
-      if (t.kind !== 'edit') throw Error('Read only')
-      const check = tasks.getCheck(t.workspace, a.name)
-      if (!check) throw Error('Unknown check: ' + a.name)
-      const outcome = runExec(
-        t.workspace,
-        check.argv[0],
-        check.argv.slice(1),
-        check.timeout_secs,
-      )
-      tasks.save(t, `check ${a.name} exit=${outcome.exit_code}`)
-      return { name: a.name, ...outcome }
-    },
-  )
+  if (options.allowChecks) {
+    claimed(
+      'run_check',
+      'Run a pre-registered workspace check (edit tasks only, opt-in via GEMINI_ALLOW_CHECKS).',
+      { name: str },
+      (t, a) => {
+        if (t.kind !== 'edit') throw Error('Read only')
+        const check = tasks.getCheck(t.workspace, a.name)
+        if (!check) throw Error('Unknown check: ' + a.name)
+        const outcome = runExec(
+          t.workspace,
+          check.argv[0],
+          check.argv.slice(1),
+          check.timeout_secs,
+        )
+        tasks.save(t, `check ${a.name} exit=${outcome.exit_code}`)
+        return { name: a.name, ...outcome }
+      },
+    )
+  }
   if (options.allowShell) {
     claimed(
       'run_command',

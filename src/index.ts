@@ -108,15 +108,18 @@ try {
     ? publicOrigin(fixed)
     : await quickTunnel(address.port, controller.signal, stop)
   const key = nonce()
-  const allowShell =
-    process.env.GEMINI_ALLOW_SHELL === '1' ||
-    process.env.GEMINI_ALLOW_SHELL === 'true'
+  const envOn = (name: string) =>
+    process.env[name] === '1' || process.env[name] === 'true'
   app = application(
     origin,
     key,
     tasks,
     fixed ? join(dir, 'oauth.json') : undefined,
-    allowShell,
+    {
+      allowShell: envOn('GEMINI_ALLOW_SHELL'),
+      allowChecks: envOn('GEMINI_ALLOW_CHECKS'),
+      lockRegistration: envOn('GEMINI_LOCK_REGISTRATION'),
+    },
   )
   const tmp = config + '.' + process.pid
   writeFileSync(
