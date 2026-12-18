@@ -1,0 +1,231 @@
+import { execFileSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { z } from 'zod'
+
+const scope = 'https://www.googleapis.com/auth/gmail.send'
+const client = z.object({
+  client_id: z.string().min(1),
+  client_secret: z.string().min(1),
+})
+const settings = client.extend({
+  refresh_token: z.string().min(1),
+  to: z.email(),
+})
+const random = () => randomBytes(32).toString('base64url')
+const filename = (dir: string) => join(dir, 'gmail.json')
+const projectId = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/
+
+export function setup(project?: string) {
+  if (project !== undefined && !projectId.test(project))
+    throw Error('Invalid Google Cloud project ID: ' + project)
+  const run = (args: string[]) => {
+    try {
+      return execFileSync('gcloud', args, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60000,
+      }).trim()
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException & { stderr?: string }
+      if (err.code === 'ENOENT')
+        throw Error(`gcloud CLI를 찾을 수 없습니다.
+gcloud를 설치하거나 웹 콘솔에서 직접 설정하세요.
+
+1. Gmail API 사용 설정:
+   https://console.cloud.google.com/apis/library/gmail.googleapis.com
+2. OAuth 동의 화면 설정 (테스트 모드이면 발신 계정을 테스트 사용자로 추가):
+   https://console.cloud.google.com/auth/overview
+3. 데스크톱 앱 OAuth 클라이언트 생성 후 JSON 다운로드:
+   https://console.cloud.google.com/auth/clients`)
+      const detail = err.stderr?.trim() || err.message
+      throw Error('gcloud command failed: ' + detail)
+    }
+  }
+  let active = project
+  if (active) {
+    run(['config', 'set', 'project', active])
+  } else {
+    active = run(['config', 'get-value', 'project'])
+    if (!active || active === '(unset)')
+      throw Error(
+        'Active gcloud project is not set. Run `gcloud auth login` and pass a project ID: scv-withgemini gmail-setup <PROJECT_ID>',
+      )
+    if (!projectId.test(active))
+      throw Error('Invalid active Google Cloud project ID: ' + active)
+  }
+  run(['services', 'enable', 'gmail.googleapis.com', '--project', active])
+  const q = '?project=' + encodeURIComponent(active)
+  return `Gmail API enabled for project ${active}.
+
+Google does not provide a CLI to configure the OAuth consent screen or download Desktop OAuth client JSON. Complete these two one-time steps in the browser:
+
+1. OAuth consent screen (add sender as a test user if in Testing mode):
+   https://console.cloud.google.com/auth/overview${q}
+2. Create a Desktop app OAuth client and click Download JSON:
+   https://console.cloud.google.com/auth/clients${q}
+
+Then authorize locally:
+scv-withgemini gmail-login /absolute/path/to/client_secret.json receiver@example.com`
+}
+
+async function token(fields: Record<string, string>) {
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body: new URLSearchParams(fields),
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!response.ok)
+    throw Error(
+      'Google OAuth failed (' + response.status + '). Run gmail-login again.',
+    )
+  return response.json()
+}
+
+export async function login(
+  dir: string,
+  path: string,
+  to: string,
+  show = (url: string) => console.error(url),
+) {
+  if (!z.email().safeParse(to).success)
+    throw Error('Expected one recipient email address')
+  let source: string
+  try {
+    source = readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    throw Error(`Google OAuth 클라이언트 JSON 파일을 찾을 수 없습니다.
+확인한 경로: ${resolve(path)}
+
+이미 다운로드했다면 아래 명령에 실제 파일 경로를 넣어 주세요.
+아직 파일이 없다면 다음 순서로 발급받으세요.
+
+1. Google Cloud에서 프로젝트를 선택하거나 만들고 Gmail API를 사용 설정합니다.
+   https://console.cloud.google.com/apis/library/gmail.googleapis.com
+2. OAuth 동의 화면을 설정합니다. 외부 앱 테스트 중이면 발신 계정을 테스트 사용자로 추가합니다.
+   https://console.cloud.google.com/auth/overview
+3. 클라이언트 만들기 → 데스크톱 앱을 선택하고 JSON을 다운로드합니다.
+   https://console.cloud.google.com/auth/clients
+
+공개 저장소 밖에 파일을 보관하세요. WSL에서 Windows 다운로드 폴더를 사용하는 경우의 예시입니다.
+scv-withgemini gmail-login "/mnt/c/Users/사용자명/Downloads/client_secret_실제파일명.json" '${to.replaceAll("'", "'\\''")}'`)
+  }
+  const parsed = z.object({ installed: client }).safeParse(JSON.parse(source))
+  if (!parsed.success)
+    throw Error('Expected a Google Desktop app OAuth client JSON')
+  const credentials = parsed.data.installed
+  const state = random(),
+    verifier = random()
+  const server = createServer()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string')
+      throw Error('No local callback')
+    const redirect_uri = 'http://127.0.0.1:' + address.port + '/'
+    const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
+    url.search = new URLSearchParams({
+      client_id: credentials.client_id,
+      redirect_uri,
+      state,
+      scope,
+      response_type: 'code',
+      access_type: 'offline',
+      prompt: 'consent',
+      code_challenge_method: 'S256',
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    }).toString()
+    const signal = AbortSignal.timeout(300000)
+    const code = await new Promise<string>((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Error('Login expired')), {
+        once: true,
+      })
+      server.on('request', (req, res) => {
+        const callback = new URL(redirect_uri)
+        callback.search = (req.url ?? '').split('?')[1] ?? ''
+        if (
+          req.method !== 'GET' ||
+          req.headers.host !== callback.host ||
+          !req.url?.startsWith('/?') ||
+          callback.searchParams.get('state') !== state
+        ) {
+          res.writeHead(400).end('Invalid request')
+          return
+        }
+        const value = callback.searchParams.get('code')
+        res.setHeader('Cache-Control', 'no-store')
+        res.end('Return to the terminal to check authorization.')
+        if (value) resolve(value)
+        else reject(Error('Consent denied'))
+      })
+      show(url.href)
+    })
+    const grant = await token({
+      ...credentials,
+      code,
+      code_verifier: verifier,
+      redirect_uri,
+      grant_type: 'authorization_code',
+    })
+    const config = settings.safeParse({
+      ...credentials,
+      to,
+      refresh_token: grant.refresh_token,
+    })
+    if (!config.success) throw Error('Google did not issue an offline grant')
+    const tmp = filename(dir) + '.' + random()
+    writeFileSync(tmp, JSON.stringify(config.data), { mode: 0o600, flag: 'wx' })
+    renameSync(tmp, filename(dir))
+  } finally {
+    server.close()
+    server.closeIdleConnections()
+  }
+}
+
+export function gmail(dir: string) {
+  const path = filename(dir)
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return undefined
+  if (!stat.isFile() || stat.mode & 0o077)
+    throw Error('Expected private gmail.json')
+  const config = settings.safeParse(JSON.parse(readFileSync(path, 'utf8')))
+  if (!config.success) throw Error('Invalid Gmail settings')
+  const { to, ...credentials } = config.data
+  const raw = Buffer.from(
+    [
+      'To: ' + to,
+      'Subject: SCV Gemini wake',
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      '',
+      'New Gemini work is waiting. Call get_assignment.',
+      '',
+    ].join('\r\n'),
+  ).toString('base64url')
+  return async () => {
+    const grant = await token({ ...credentials, grant_type: 'refresh_token' })
+    if (typeof grant.access_token !== 'string' || !grant.access_token)
+      throw Error('Missing Gmail access token')
+    const response = await fetch(
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+      {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000),
+        headers: {
+          Authorization: 'Bearer ' + grant.access_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ raw }),
+      },
+    )
+    if (!response.ok || !(await response.json()).id)
+      throw Error('Gmail send failed (' + response.status + ')')
+  }
+}

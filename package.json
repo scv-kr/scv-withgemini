@@ -1,0 +1,39 @@
+{
+  "name": "scv-withgemini",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "scv-withgemini": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepare": "npm run build",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/scv-kr/scv-withgemini.git"
+  },
+  "homepage": "https://github.com/scv-kr/scv-withgemini#readme",
+  "bugs": {
+    "url": "https://github.com/scv-kr/scv-withgemini/issues"
+  },
+  "files": [
+    "dist"
+  ],
+  "description": "TypeScript MCP server for agy and Gemini Agent using Cloudflare Quick Tunnels"
+}

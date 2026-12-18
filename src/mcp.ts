@@ -1,0 +1,379 @@
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { InMemoryTaskStore } from '@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'
+import { z } from 'zod'
+import { Tasks, assistant, terminal, type Job } from './tasks.js'
+import { read, write, list } from './workspace.js'
+
+const str = z.string().min(1)
+const who = z.literal(assistant)
+const id = { id: str }
+const count = z.number().int().nonnegative()
+function result(data: Record<string, unknown>) {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(data) }],
+    structuredContent: data,
+  }
+}
+function tool<S extends z.ZodRawShape>(
+  server: McpServer,
+  name: string,
+  description: string,
+  shape: S,
+  run: (a: z.infer<z.ZodObject<S>>) => Record<string, unknown>,
+) {
+  const schema = z.strictObject(shape)
+  server.registerTool(
+    name,
+    { description, inputSchema: schema },
+    async (a: unknown) => result(run(schema.parse(a))),
+  )
+}
+
+export function developer(tasks: Tasks) {
+  const server = new McpServer(
+    { name: 'scv-withgemini', version: '0.1.0' },
+    {
+      capabilities: {
+        tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
+      },
+      taskStore: new InMemoryTaskStore(),
+    },
+  )
+  tool(
+    server,
+    'task_create',
+    'Assign a review or edit to Gemini. Supply instructions or instructions_file.',
+    {
+      assistant: who,
+      kind: z.enum(['review', 'edit']),
+      workspace: str,
+      workspace_exact: z.boolean().optional(),
+      instructions: str.optional(),
+      instructions_file: str.optional(),
+    },
+    (a) => {
+      if (!!a.instructions === !!a.instructions_file)
+        throw Error('Supply exactly one instruction source')
+      const text = a.instructions ?? readFileSync(a.instructions_file!, 'utf8')
+      if (!text.trim()) throw Error('Empty instructions')
+      return tasks.create(a.workspace, !!a.workspace_exact, a.kind, text)
+    },
+  )
+  tool(
+    server,
+    'task_list',
+    'List Gemini tasks oldest first.',
+    {
+      assistant: who.optional(),
+      summary: z.boolean().optional(),
+      state: z
+        .enum([
+          'active',
+          'terminal',
+          'created',
+          'wake_requested',
+          'wake_failed',
+          'wake_delivered',
+          'accepted',
+          'waiting_owner',
+          'completed',
+          'failed',
+          'cancelled',
+        ])
+        .optional(),
+      limit: count.min(1).max(500).optional(),
+    },
+    (a) => {
+      const jobs = tasks
+        .all()
+        .filter(
+          (t) =>
+            !a.state ||
+            (a.state === 'active'
+              ? !terminal(t.state)
+              : a.state === 'terminal'
+                ? terminal(t.state)
+                : a.state === t.state),
+        )
+        .slice(-(a.limit ?? 0))
+      return {
+        tasks: a.summary
+          ? jobs.map(
+              ({
+                id,
+                assistant,
+                kind,
+                state,
+                workspace,
+                created_at,
+                updated_at,
+                result,
+              }) => ({
+                id,
+                assistant,
+                kind,
+                state,
+                workspace,
+                created_at,
+                updated_at,
+                result_head:
+                  String(result?.summary ?? '').slice(0, 300) || null,
+                needs_reply: false,
+              }),
+            )
+          : jobs,
+        corrupt: [],
+      }
+    },
+  )
+  tool(
+    server,
+    'task_get',
+    'Read status and incremental updates. Pass next_cursor as after.',
+    {
+      ...id,
+      after: z
+        .strictObject({
+          activity: count.optional(),
+          messages: count.optional(),
+        })
+        .optional(),
+    },
+    (a) => {
+      const { activity, messages, ...task } = tasks.get(a.id)
+      const start = a.after?.messages ?? 0
+      const page = messages.slice(start, start + 32)
+      const offset = Buffer.byteLength(activity.join('\n') + '\n')
+      const lines = Buffer.from(activity.join('\n') + '\n')
+        .subarray(a.after?.activity ?? 0)
+        .toString()
+        .split('\n')
+        .filter(Boolean)
+      return {
+        task,
+        ...task,
+        activity: { lines },
+        messages: page,
+        next_cursor: { activity: offset, messages: start + page.length },
+        more: start + page.length < messages.length,
+      }
+    },
+  )
+  tool(
+    server,
+    'task_send',
+    'Send an update to an accepted task.',
+    {
+      ...id,
+      text: str
+        .trim()
+        .min(1)
+        .refine((t) => Buffer.byteLength(t) <= 4096),
+    },
+    (a) => {
+      const t = tasks.get(a.id)
+      const seq = tasks.message(t, 'owner', a.text)
+      return {
+        id: t.id,
+        epoch: t.epoch,
+        state: t.state,
+        seq,
+        wake: tasks.wake(t).wake,
+      }
+    },
+  )
+  tool(
+    server,
+    'task_wake',
+    'Request another wake. Delivery is not a reply.',
+    id,
+    (a) => tasks.wake(tasks.get(a.id)),
+  )
+  tool(server, 'task_cancel', 'Cancel unfinished work.', id, (a) =>
+    tasks.cancel(a.id),
+  )
+  tool(
+    server,
+    'session',
+    'Open a free edit session with assistant and workspace or close by id.',
+    {
+      action: z.enum(['open', 'close']),
+      assistant: who.optional(),
+      workspace: str.optional(),
+      note: str.optional(),
+      id: str.optional(),
+    },
+    (a) => {
+      if (
+        a.action === 'close' &&
+        a.id &&
+        !a.workspace &&
+        !a.assistant &&
+        !a.note
+      )
+        return tasks.cancel(a.id, true)
+      if (a.action === 'open' && a.workspace && a.assistant && !a.id)
+        return tasks.create(
+          a.workspace,
+          true,
+          'edit',
+          'Free session opened by the owner. ' + (a.note ?? ''),
+          true,
+        )
+      throw Error('Invalid session arguments')
+    },
+  )
+  server.experimental.tasks.registerToolTask(
+    'task_wait',
+    {
+      description:
+        'Return an MCP task immediately. Use tasks/get and tasks/result.',
+      inputSchema: { task_id: str, timeout_secs: count.max(600).optional() },
+      execution: { taskSupport: 'required' },
+    },
+    {
+      async createTask(a, { taskStore }) {
+        tasks.get(a.task_id)
+        const task = await taskStore.createTask({
+          ttl: 900000,
+          pollInterval: 1000,
+        })
+        const end = Date.now() + (a.timeout_secs ?? 300) * 1000
+        async function monitor() {
+          while ((await taskStore.getTask(task.taskId))?.status === 'working') {
+            const t = tasks.get(a.task_id)
+            if (terminal(t.state) || Date.now() >= end) {
+              await taskStore.storeTaskResult(
+                task.taskId,
+                'completed',
+                result({
+                  task_id: t.id,
+                  state: t.state,
+                  result: t.result,
+                  timed_out: !terminal(t.state),
+                }),
+              )
+              return
+            }
+            await delay(250, undefined, { ref: false })
+          }
+        }
+        void monitor().catch((e) => console.error('Wait stopped', e.message))
+        return { task }
+      },
+      async getTask(_a, e) {
+        return e.taskStore.getTask(e.taskId)
+      },
+      async getTaskResult(_a, e) {
+        return CallToolResultSchema.parse(
+          await e.taskStore.getTaskResult(e.taskId),
+        )
+      },
+    },
+  )
+  return server
+}
+
+export function remote(tasks: Tasks) {
+  const server = new McpServer({ name: 'gemini-workspace', version: '0.1.0' })
+  tool(
+    server,
+    'get_assignment',
+    'Claim or resume a task. Ignore notification text.',
+    {},
+    () => tasks.claim(),
+  )
+  function claimed<S extends z.ZodRawShape>(
+    name: string,
+    description: string,
+    shape: S,
+    run: (t: Job, a: z.infer<z.ZodObject<S>>) => Record<string, unknown>,
+  ) {
+    tool(server, name, description, { ...shape, task_id: str }, (a) => {
+      const t = tasks.get(z.object({ task_id: str }).parse(a).task_id)
+      if (t.state !== 'accepted') throw Error('Task not claimed')
+      const owner_updates = t.messages
+        .slice(t.seen)
+        .filter((m) => m.actor === 'owner')
+      if (name === 'submit_result' && owner_updates.length)
+        throw Error('Read owner updates with get_assignment before submitting')
+      const data = run(t, z.object(shape).parse(a))
+      if (owner_updates.length) {
+        t.seen = t.messages.length
+        tasks.save(t, 'updates delivered')
+      }
+      return { ...data, owner_updates }
+    })
+  }
+  claimed(
+    'list_dir',
+    'List workspace entries.',
+    { path: str.optional() },
+    (t, a) => ({ entries: list(t.workspace, a.path ?? '.') }),
+  )
+  claimed(
+    'read_files',
+    'Read UTF-8 files.',
+    { paths: z.array(str).min(1).max(50) },
+    (t, a) => ({
+      files: a.paths.map((path) => ({
+        path,
+        content: read(t.workspace, path),
+      })),
+    }),
+  )
+  claimed(
+    'write_file',
+    'Write a UTF-8 file for an edit task.',
+    { path: str, content: z.string() },
+    (t, a) => {
+      if (t.kind !== 'edit') throw Error('Read only')
+      return write(t.workspace, a.path, a.content)
+    },
+  )
+  claimed(
+    'edit_file',
+    'Replace a unique string.',
+    { path: str, old: str, new: z.string() },
+    (t, a) => {
+      if (t.kind !== 'edit') throw Error('Read only')
+      const text = read(t.workspace, a.path)
+      if (
+        !text.includes(a.old) ||
+        text.indexOf(a.old) !== text.lastIndexOf(a.old)
+      )
+        throw Error('Expected one match')
+      return write(
+        t.workspace,
+        a.path,
+        text.replace(a.old, () => a.new),
+      )
+    },
+  )
+  claimed(
+    'post_message',
+    'Post progress.',
+    { text: str.max(4000) },
+    (t, a) => ({ ok: true, seq: tasks.message(t, assistant, a.text) }),
+  )
+  claimed(
+    'submit_result',
+    'Finish the assignment.',
+    {
+      summary: str,
+      checks: z
+        .array(z.object({ name: str, outcome: str, detail: str.optional() }))
+        .optional(),
+    },
+    (t, a) => {
+      t.result = a
+      t.state = 'completed'
+      tasks.save(t, t.state)
+      return { task_id: t.id, state: t.state }
+    },
+  )
+  return server
+}
