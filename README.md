@@ -6,7 +6,9 @@
 
 ## npx로 실행
 
-Linux에서 Node.js 22.13 이상, npm, Git이 필요합니다. GitHub 패키지는 설치할 때 빌드되므로 Git 설치를 허용하기 전에 소스를 확인하세요. 다음 두 명령은 서버를 시작하거나 설정을 저장하지 않습니다.
+Linux에서 Node.js 22.13 이상, npm, Git이 필요합니다. 원활한 설치와 연결을 위해 사전에 `cloudflared` 설치 및 `cloudflared tunnel login`, Gmail 알림을 사용할 경우 `gcloud` CLI 설치 및 `gcloud auth login`을 완료해 두는 것을 권장합니다.
+
+`npx --allow-git=all -y github:scv-kr/scv-withgemini setup`을 TTY 터미널에서 실행하면 Gmail 주소 입력, `gcloud`/`cloudflared` 상태 확인, 고정 도메인 설정, Gemini 에이전트 지시 문구 생성까지 대화형으로 안내합니다. 비대화형(파이프) 환경에서는 정적 가이드를 출력합니다.
 
 ```sh
 npx --allow-git=all -y github:scv-kr/scv-withgemini setup
@@ -36,20 +38,21 @@ agy mcp add scv-withgemini npx --allow-git=all -y github:scv-kr/scv-withgemini
 
 ## Gemini 연결
 
-1. Quick Tunnel을 쓰려면 `cloudflared`를 설치합니다. 고정 주소를 쓰려면 HTTPS 요청을 `http://127.0.0.1:18787`로 전달하고 서버 환경에 `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com`을 지정합니다. 주소에는 경로를 넣지 않습니다. `GEMINI_LOCAL_PORT`를 바꾸면 전달 포트도 맞춥니다.
-2. 로컬 클라이언트를 시작하고 `~/.scv-withgemini/connection.json`에서 `/mcp`로 끝나는 전체 URL을 확인합니다. Gemini의 맞춤 커넥터에 이 URL을 등록합니다. 승인 페이지와 콜백 호스트를 확인한 뒤 `approvalKey`를 입력합니다. 키를 채팅이나 메일에 공유하지 마세요.
+1. **고정 도메인 사용(권장)**: `cloudflared`를 설치·로그인(`cloudflared tunnel login`)한 뒤 도메인의 HTTPS 요청을 `http://127.0.0.1:18787`로 전달하고 서버 환경에 `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com`을 지정합니다. 주소에는 경로를 넣지 않습니다. `GEMINI_LOCAL_PORT`를 바꾸면 전달 포트도 맞춥니다.
+   *(차순위 테스트용)* 1회성 Quick Tunnel(`trycloudflare.com`)은 `GEMINI_PUBLIC_ORIGIN` 없이 `cloudflared`만으로 실행되지만 재시작할 때마다 주소가 바뀝니다.
+2. 로컬 클라이언트를 시작하고 `~/.scv-withgemini/connection.json`에서 `/mcp`로 끝나는 전체 URL을 확인합니다. [Gemini](https://gemini.google.com)에서 **맞춤설정 → 커넥터 → + 맞춤**을 눌러 이 URL을 등록합니다. 승인 페이지와 콜백 호스트를 확인한 뒤 `approvalKey`를 입력합니다. 키를 채팅이나 메일에 공유하지 마세요.
 3. Gemini에 `gemini-workspace`의 `get_assignment` 호출을 요청합니다. 대기 작업이 없으면 `{"task":null}`이 반환됩니다. Gmail 없이도 이 방식으로 작업을 받을 수 있습니다.
 4. Quick Tunnel은 서비스가 재시작될 때 새 주소로 다시 연결합니다. 고정 주소는 OAuth 상태를 `oauth.json`에 보관합니다. 연결 후 `GEMINI_LOCK_REGISTRATION=1`을 설정하고 재시작하면 추가 등록을 차단합니다. 새로 연결할 때는 잠금을 풀고 재시작합니다.
 
 ### Gmail 알림 선택 설정
 
-Gemini에서 Gmail 커넥터도 연결합니다. 아래 명령의 `scv-withgemini`는 설치한 실행 파일이나 위의 npx 명령으로 바꿔 쓸 수 있습니다. `gmail-setup`은 로그인된 gcloud의 활성 프로젝트를 변경하고 Gmail API를 켭니다. [Google Cloud 콘솔](https://console.cloud.google.com/apis/library/gmail.googleapis.com)에서 직접 켜도 됩니다.
+Gemini에서 Gmail 커넥터도 연결합니다. 아래 명령의 `scv-withgemini`는 설치한 실행 파일이나 위의 npx 명령으로 바꿔 쓸 수 있습니다. 먼저 발신할 Gmail 계정으로 `gcloud auth login`을 실행해 로그인한 뒤 기존 프로젝트를 사용하거나 신규 프로젝트를 만들고 `gmail-setup`으로 Gmail API를 켭니다. [Google Cloud 콘솔](https://console.cloud.google.com/apis/library/gmail.googleapis.com)에서 직접 켜도 됩니다.
 
 ```sh
 scv-withgemini gmail-setup PROJECT_ID
 ```
 
-[OAuth 동의 화면](https://console.cloud.google.com/auth/overview)을 설정하고 테스트 모드라면 발신 계정을 테스트 사용자로 추가합니다. [데스크톱 앱 클라이언트](https://console.cloud.google.com/auth/clients) JSON은 저장소 밖에 보관합니다.
+[OAuth 동의 화면](https://console.cloud.google.com/auth/overview)에서 사용자 유형은 **외부(External)**를 선택해 진행하고, 테스트 모드에서는 **테스트 사용자**에 발신 Gmail 계정을 반드시 추가해야 Gmail API 권한을 획득할 수 있습니다. 이어서 [데스크톱 앱 클라이언트](https://console.cloud.google.com/auth/clients)를 생성해 JSON을 내려받고 저장소 밖에 보관합니다.
 
 ```sh
 scv-withgemini gmail-login /absolute/path/to/client.json receiver@example.com

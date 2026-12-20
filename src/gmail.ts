@@ -38,9 +38,9 @@ export function setup(project?: string) {
         throw Error(`gcloud CLI를 찾을 수 없습니다.
 gcloud를 설치하거나 웹 콘솔에서 직접 설정하세요.
 
-1. Gmail API 사용 설정:
+1. Gmail API 사용 설정 (대상 Gmail 계정으로 로그인 후 기존 또는 신규 프로젝트 선택):
    https://console.cloud.google.com/apis/library/gmail.googleapis.com
-2. OAuth 동의 화면 설정 (테스트 모드이면 발신 계정을 테스트 사용자로 추가):
+2. OAuth 동의 화면 설정 (사용자 유형은 [외부(External)] 선택, 테스트 사용자에 발신 Gmail 계정 추가 필수):
    https://console.cloud.google.com/auth/overview
 3. 데스크톱 앱 OAuth 클라이언트 생성 후 JSON 다운로드:
    https://console.cloud.google.com/auth/clients`)
@@ -66,7 +66,7 @@ gcloud를 설치하거나 웹 콘솔에서 직접 설정하세요.
 
 Google does not provide a CLI to configure the OAuth consent screen or download Desktop OAuth client JSON. Complete these two one-time steps in the browser:
 
-1. OAuth consent screen (add sender as a test user if in Testing mode):
+1. OAuth consent screen (select External user type and add the sender Gmail account as a test user):
    https://console.cloud.google.com/auth/overview${q}
 2. Create a Desktop app OAuth client and click Download JSON:
    https://console.cloud.google.com/auth/clients${q}
@@ -108,9 +108,9 @@ export async function login(
 이미 다운로드했다면 아래 명령에 실제 파일 경로를 넣어 주세요.
 아직 파일이 없다면 다음 순서로 발급받으세요.
 
-1. Google Cloud에서 프로젝트를 선택하거나 만들고 Gmail API를 사용 설정합니다.
+1. Google Cloud에서 대상 Gmail 계정으로 로그인한 뒤 기존 프로젝트를 선택하거나 신규 프로젝트를 만들고 Gmail API를 사용 설정합니다.
    https://console.cloud.google.com/apis/library/gmail.googleapis.com
-2. OAuth 동의 화면을 설정합니다. 외부 앱 테스트 중이면 발신 계정을 테스트 사용자로 추가합니다.
+2. OAuth 동의 화면을 설정합니다. 사용자 유형에서 [외부(External)]를 선택하고, 테스트 사용자에 발신 Gmail 계정(${to})을 반드시 추가해야 권한을 획득할 수 있습니다.
    https://console.cloud.google.com/auth/overview
 3. 클라이언트 만들기 → 데스크톱 앱을 선택하고 JSON을 다운로드합니다.
    https://console.cloud.google.com/auth/clients

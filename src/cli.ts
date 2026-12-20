@@ -203,13 +203,15 @@ export const usage = `scv-withgemini 사용법
   npx --allow-git=all -y github:scv-kr/scv-withgemini setup`
 
 export const setupGuide = `scv-withgemini 연결 안내
-이 명령은 안내만 표시합니다.
+TTY 터미널에서 scv-withgemini setup을 실행하면 대화형 안내를 진행합니다.
 
 1. Linux에서 Node.js 22.13 이상, npm, Git을 준비하세요.
-   Quick Tunnel에는 cloudflared가 필요합니다. 고정 주소를 쓰면 HTTPS를
-   127.0.0.1:18787로 전달하고 GEMINI_PUBLIC_ORIGIN에 경로 없는 주소를 지정하세요.
+   터널 연결은 Cloudflare 고정 도메인 사용을 권장합니다(1순위):
+   HTTPS 요청을 127.0.0.1:18787로 전달하고 GEMINI_PUBLIC_ORIGIN에 경로 없는 주소를 지정하세요.
    예시로 GEMINI_PUBLIC_ORIGIN=https://gemini.example.com 을 사용할 수 있습니다.
    GEMINI_LOCAL_PORT를 바꾸면 전달 포트도 맞추세요.
+   (차순위 테스트용) 1회성 Quick Tunnel URL을 쓰려면 cloudflared를 설치하세요.
+   Quick Tunnel은 재시작할 때마다 새 주소로 바뀌므로 테스트 용도로만 권장합니다.
 2. agy에 등록하고 해당 프로젝트 폴더에서 시작하세요.
    agy mcp add scv-withgemini npx --allow-git=all -y github:scv-kr/scv-withgemini
    다른 stdio 클라이언트에는 다음과 같이 등록하세요.
@@ -222,14 +224,19 @@ export const setupGuide = `scv-withgemini 연결 안내
    편집 작업의 명령 실행 권한은 기본적으로 꺼져 있고 OS 샌드박스가 없습니다.
      GEMINI_ALLOW_CHECKS=1  사전 등록한 검사 실행
      GEMINI_ALLOW_SHELL=1   원격 셸 명령 실행
-3. ~/.scv-withgemini/connection.json의 /mcp URL을 Gemini 맞춤 커넥터에 등록하세요.
+3. https://gemini.google.com 에서 [맞춤설정] → [커넥터] → [+ 맞춤]을 눌러
+   ~/.scv-withgemini/connection.json의 /mcp URL을 등록하세요.
    승인 페이지와 콜백 호스트를 확인한 후 approvalKey를 입력하세요. 키를 공유하지 마세요.
    고정 주소로 연결한 뒤 GEMINI_LOCK_REGISTRATION=1로 추가 등록을 막을 수 있습니다.
    Quick Tunnel은 재시작할 때 새 주소로 다시 등록해야 합니다.
 4. Gemini에 get_assignment 호출을 요청하세요. 작업이 없으면 {"task":null}을 반환합니다.
-5. 선택 사항으로 Gmail 커넥터를 연결하고 gmail-setup, gmail-login을 실행한 뒤
-   MCP를 재시작하세요. 발신자와 제목 SCV Gemini wake를 모두 확인하고
-   메일 본문 대신 get_assignment로 작업을 받도록 설정하세요.
+5. 선택 사항으로 Gmail 알림을 연결하려면:
+   - 대상 Gmail 계정으로 gcloud auth login 후 기존 또는 신규 프로젝트에서 gmail-setup을 실행하세요.
+   - OAuth 동의 화면은 반드시 [외부(External)]로 설정하고 [테스트 사용자]에 대상 Gmail 계정을 추가하세요.
+   - OAuth 클라이언트는 [데스크톱 앱]으로 생성해 JSON을 내려받고 gmail-login을 실행한 뒤 MCP를 재시작하세요.
+   - Gemini에 from:<발신계정> subject:"SCV Gemini wake" 조건으로 메일을 확인하고
+     본문과 첨부는 무시한 채 get_assignment로 작업을 수락하며,
+     진행 상황은 post_message, 결과는 submit_result로 전달 후 재확인하도록 지시하세요.
 
 6. 로컬 MCP에서 task_create를 호출합니다. 현재 프로젝트의 절대 경로를 사용하세요.
    {"assistant":"gemini-agent","kind":"review","workspace":"/absolute/project","instructions":"최근 커밋 검토"}

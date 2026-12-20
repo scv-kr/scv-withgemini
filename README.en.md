@@ -6,7 +6,9 @@ A standalone TypeScript MCP server for Gemini Agent. Local clients use stdio. Ge
 
 ## Run with npx
 
-Use Node.js 22.13+, npm and Git on Linux. The GitHub package builds during installation. Review the source before allowing Git installs. These commands print the Korean setup guide and command list without starting a server or saving settings.
+Use Node.js 22.13+, npm and Git on Linux. For smooth setup and pairing, install `cloudflared` and run `cloudflared tunnel login` beforehand; if using Gmail notifications, also install the `gcloud` CLI and run `gcloud auth login`.
+
+Running `npx --allow-git=all -y github:scv-kr/scv-withgemini setup` in a TTY terminal starts an interactive wizard (Gmail address prompt, `gcloud`/`cloudflared` checks, fixed-domain setup, and ready-to-copy Gemini agent instructions). Non-interactive/piped runs print the static Korean setup guide without starting a server or saving settings.
 
 ```sh
 npx --allow-git=all -y github:scv-kr/scv-withgemini setup
@@ -36,20 +38,21 @@ Local clients of the same user share one HTTP server and tunnel. They must agree
 
 ## Connect Gemini
 
-1. Install `cloudflared` for Quick Tunnel. For a fixed domain, forward HTTPS requests to `http://127.0.0.1:18787` and set `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com` without a path. Match any custom `GEMINI_LOCAL_PORT` in the forwarding rule.
-2. Start the local client. Open `~/.scv-withgemini/connection.json` privately and register the full URL ending in `/mcp` in a Gemini custom connector. Verify the approval page and callback host before entering `approvalKey`. Keep the key out of chats and email.
+1. **Fixed domain (recommended)**: Install and log in to `cloudflared` (`cloudflared tunnel login`), forward HTTPS requests for your domain to `http://127.0.0.1:18787`, and set `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com` without a path. Match any custom `GEMINI_LOCAL_PORT` in the forwarding rule.
+   *(Secondary / testing only)* Quick Tunnel (`trycloudflare.com`) runs with `cloudflared` alone when `GEMINI_PUBLIC_ORIGIN` is unset, but its URL changes on every restart.
+2. Start the local client. Open `~/.scv-withgemini/connection.json` privately and in [Gemini](https://gemini.google.com) go to **Customize → Connectors → + Custom** to register the full URL ending in `/mcp`. Verify the approval page and callback host before entering `approvalKey`. Keep the key out of chats and email.
 3. Ask Gemini to call `get_assignment` in `gemini-workspace`. An empty queue returns `{"task":null}`. Manual pickup works without Gmail.
 4. Quick Tunnel requires registration with a new URL after each service restart. A fixed origin persists OAuth state in `oauth.json`. After pairing, set `GEMINI_LOCK_REGISTRATION=1` and restart to block additional registrations. Unlock and restart before pairing again.
 
 ### Optional Gmail notifications
 
-Connect the Gmail connector in Gemini. In the examples below, use the installed executable or substitute the npx invocation above. With gcloud authenticated, `gmail-setup` changes the active project and enables the Gmail API. You can also enable it in [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
+Connect the Gmail connector in Gemini. In the examples below, use the installed executable or substitute the npx invocation above. First run `gcloud auth login` with the sender Gmail account, select an existing project or create a new one, and run `gmail-setup` to enable the Gmail API. You can also enable it in [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
 
 ```sh
 scv-withgemini gmail-setup PROJECT_ID
 ```
 
-Configure the [OAuth consent screen](https://console.cloud.google.com/auth/overview). Add the sender as a test user in testing mode. Save the [Desktop app client](https://console.cloud.google.com/auth/clients) JSON outside the repository.
+Configure the [OAuth consent screen](https://console.cloud.google.com/auth/overview) with **External** user type, and add the sender Gmail account under **Test users** while in testing mode so it can obtain Gmail API access. Save the [Desktop app client](https://console.cloud.google.com/auth/clients) JSON outside the repository.
 
 ```sh
 scv-withgemini gmail-login /absolute/path/to/client.json receiver@example.com
