@@ -31,6 +31,7 @@ function result(data: Record<string, unknown>) {
     structuredContent: data,
   }
 }
+const schemaCache = new Map<string, z.ZodObject<z.ZodRawShape>>()
 function tool<S extends z.ZodRawShape>(
   server: McpServer,
   name: string,
@@ -41,12 +42,16 @@ function tool<S extends z.ZodRawShape>(
     signal: AbortSignal,
   ) => Record<string, unknown> | Promise<Record<string, unknown>>,
 ) {
-  const schema = z.strictObject(shape)
+  let schema = schemaCache.get(name) as z.ZodObject<S> | undefined
+  if (!schema) {
+    schema = z.strictObject(shape)
+    schemaCache.set(name, schema)
+  }
   server.registerTool(
     name,
     { description, inputSchema: schema },
     async (a: unknown, extra: { signal: AbortSignal }) =>
-      result(await run(schema.parse(a), extra.signal)),
+      result(await run(schema!.parse(a), extra.signal)),
   )
 }
 
@@ -375,8 +380,7 @@ export function remote(
   ) {
     tool(server, name, description, { ...shape, task_id: str }, async (a, request) => {
       const signal = options.signal ? AbortSignal.any([request, options.signal]) : request
-      const id = z.object({ task_id: str }).parse(a).task_id
-      const args = z.object(shape).parse(a)
+      const { task_id: id, ...args } = a as { task_id: string } & z.infer<z.ZodObject<S>>
       const invoke = async () => {
         const t = await retryBusy(() => tasks.info(id), signal)
         if (t.state !== 'accepted') throw Error('Task not claimed')
@@ -385,7 +389,7 @@ export function remote(
           if (await retryBusy(() => tasks.hasUpdates(t), signal))
             throw Error('Read owner updates with get_assignment before submitting')
         }
-        const data = await run(t, args, signal)
+        const data = await run(t, args as z.infer<z.ZodObject<S>>, signal)
         if (name === 'run_check' || name === 'run_command') return data
         if (name === 'submit_result') return { ...data, owner_updates: [] }
         const event = name === 'git' && data.action === 'fetch' ? 'git fetch' : undefined
@@ -408,14 +412,27 @@ export function remote(
     active.add(t.id)
     const controller = new AbortController()
     const signals = [signal, controller.signal]
-    const poll = setInterval(() => {
+    let watched: AbortSignal | undefined
+    const checkState = () => {
+      if (controller.signal.aborted) return
       try {
         if (tasks.status(t.id).state !== 'accepted') controller.abort()
       } catch (error) {
         if ((error as { errcode?: number }).errcode === 5) return
         controller.abort(error)
       }
-    }, 100)
+    }
+    const onChange = () => {
+      checkState()
+      if (!controller.signal.aborted) watchChange()
+    }
+    const watchChange = () => {
+      watched?.removeEventListener('abort', onChange)
+      watched = tasks.changeSignal
+      watched.addEventListener('abort', onChange, { once: true })
+    }
+    watchChange()
+    const poll = setInterval(checkState, 250)
     try {
       const combined = AbortSignal.any(signals)
       const outcome = await runExec(
@@ -429,6 +446,7 @@ export function remote(
       return { ...outcome, ...await retryBusy(() => tasks.deliverUpdates(t.id, event, combined)) }
     } finally {
       clearInterval(poll)
+      watched?.removeEventListener('abort', onChange)
       active.delete(t.id)
     }
   }
@@ -447,13 +465,28 @@ export function remote(
       end_line: count.min(1).optional(),
     },
     async (t, a, signal) => {
-      const files = []
-      for (const path of a.paths) {
-        signal.throwIfAborted()
-        const content = a.start_line || a.end_line
-          ? await readRange(t.workspace, path, a.start_line ?? 1, a.end_line, signal)
-          : await read(t.workspace, path)
-        files.push({ path, content })
+      const files: { path: string; content: string }[] = new Array(a.paths.length)
+      const concurrency = Math.min(8, a.paths.length)
+      const failed = new AbortController()
+      const combined = AbortSignal.any([signal, failed.signal])
+      let next = 0
+      const worker = async () => {
+        for (;;) {
+          combined.throwIfAborted()
+          const index = next++
+          if (index >= a.paths.length) return
+          const path = a.paths[index]
+          const content = a.start_line || a.end_line
+            ? await readRange(t.workspace, path, a.start_line ?? 1, a.end_line, combined)
+            : await read(t.workspace, path, combined)
+          files[index] = { path, content }
+        }
+      }
+      try {
+        await Promise.all(Array.from({ length: concurrency }, worker))
+      } catch (error) {
+        failed.abort(error)
+        throw error
       }
       return { files }
     },

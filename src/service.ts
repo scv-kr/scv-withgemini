@@ -20,7 +20,10 @@ import { quickTunnel } from './tunnel.js'
 const enabled = (name: string) =>
   ['1', 'true'].includes(process.env[name] ?? '')
 const fixed = process.env.GEMINI_PUBLIC_ORIGIN?.trim() || ''
-const port = Number(process.env.GEMINI_LOCAL_PORT ?? 18787)
+const rawPort = process.env.GEMINI_LOCAL_PORT?.trim()
+const port = !rawPort ? 18787 : Number(rawPort)
+if (!Number.isInteger(port) || port < 0 || port > 65535)
+  throw Error('Invalid GEMINI_LOCAL_PORT: ' + rawPort)
 const permissions = {
   allowShell: enabled('GEMINI_ALLOW_SHELL'),
   allowChecks: enabled('GEMINI_ALLOW_CHECKS'),
@@ -148,7 +151,8 @@ export async function serve(dir: string) {
   const clients = new Set<Socket>()
   let ready = false
   const announce = (line: string) => {
-    for (const socket of clients) socket.write(line + '\n')
+    for (const socket of clients)
+      if (!socket.destroyed && socket.writable) socket.write(line + '\n')
   }
   const startup = setTimeout(() => stop(), 5000)
   const leases = createSocketServer({ allowHalfOpen: true }, (socket) => {
@@ -175,9 +179,11 @@ export async function serve(dir: string) {
       process.exitCode = 1
     }
     controller.abort()
+    const hadSocket = leases.listening
     leases.close()
     listener.close()
     listener.closeAllConnections()
+    if (hadSocket) rmSync(path, { force: true })
     if (ready) rmSync(config, { force: true })
     for (const socket of clients) socket.end()
     lock?.close()
@@ -214,14 +220,19 @@ export async function serve(dir: string) {
         onAudit: announce,
       },
     )
-    const tmp = config + '.' + process.pid
-    writeFileSync(
-      tmp,
-      JSON.stringify({ url: origin + '/mcp', approvalKey: key }, null, 2) +
-        '\n',
-      { flag: 'wx', mode: 0o600 },
-    )
-    renameSync(tmp, config)
+    const tmp = config + '.' + nonce()
+    try {
+      writeFileSync(
+        tmp,
+        JSON.stringify({ url: origin + '/mcp', approvalKey: key }, null, 2) +
+          '\n',
+        { flag: 'wx', mode: 0o600 },
+      )
+      renameSync(tmp, config)
+    } catch (error) {
+      rmSync(tmp, { force: true })
+      throw error
+    }
     ready = true
     announce('Gemini MCP connection details in ' + config)
   } catch (e) {

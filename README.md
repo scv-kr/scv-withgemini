@@ -173,3 +173,23 @@ scv-withgemini rules show
 같은 MCP 프로세스에서 35ms 안에 들어온 알림 요청은 한 통으로 묶습니다. 별도 프로세스와 CLI는 수신 대상별로 발송 시도 간격을 최소 15초로 유지합니다. `~/.scv-withgemini/wake.sqlite`에는 수신 주소의 SHA-256 해시와 마지막 시도 시각만 기록합니다. 대기 중에는 CLI가 바로 종료되지 않을 수 있습니다.
 
 Gmail 발송 요청에 HTTP 429 또는 요청 제한이 명시된 403(`rateLimitExceeded`, `userRateLimitExceeded`)이 반환되면 같은 간격을 지켜 한 번만 재시도합니다. 일반 권한 오류, 시간 초과, 연결 끊김에는 자동 재시도하지 않습니다.
+
+## v0.1.6 성능 및 안정성 개선 (v0.1.5 대비)
+
+### MCP 비동기 성능 벤치마크
+
+측정 조건: Linux, Node.js `v26.8.1`, `InMemoryTransport`, `:memory:` SQLite, `v0.1.5` HEAD 대비 `v0.1.6` 작업 트리 비교(5회 반복 중앙값, `read_files`는 7회 반복 중앙값).
+
+| 항목 | v0.1.5 | v0.1.6 | 변화 |
+| --- | ---: | ---: | ---: |
+| `Tasks` 핫패스 (`info`+`status`+`updates` × 1,000회) | 47.46 ms | **18.53 ms** | −61.0% (2.56배 빠름) |
+| `read_files` 병렬 읽기 (64 KiB × 24개 파일) | 9.50 ms | **6.11 ms** | −35.7% (1.55배 빠름) |
+| Stateless `remote()` + `list_dir` × 100회 | 84.43 ms | **68.76 ms** | −18.6% (1.23배 빠름) |
+| `write_file` 루트 경로 쓰기 (16 KiB × 50회) | 41.59 ms | **36.91 ms** | −11.3% (1.13배 빠름) |
+| `search_files` 리터럴 (61개 소형 파일) | 7.01 ms | 7.32 ms | +4.4% (오차 범위) |
+
+### 주요 변경 요약
+
+- **MCP 비동기 성능**: `Tasks` SQLite prepared statement 캐싱(`stmt()`), `metrics()` 지연 `queue()` 평가 및 `updates()` `revision` 재사용, `tool()` Zod 스키마 캐싱 및 `claimed()` 이중 검증 제거, `read_files` 동시성 8 워커 풀 병렬 읽기(오류 시 나머지 워커 즉시 중단), `execute()`의 `tasks.changeSignal` 기반 즉시 취소 반응(폴링 간격 250ms 유지), `workspace.ts` `node:fs/promises` `readFile` 직접 사용 및 `signal` 전파, `readRange()` 전체 읽기 위임 및 배열 수집 후 `join('')`, `write()` 루트 경로 중복 `safePath` 호출 제거, `scanText()` 단일 버퍼 UTF-8 디코더 재사용 및 리터럴 fast-path.
+- **보안·안정성**: `/authorize` HTML 이스케이프·`pending` 500건 상한 시 직접 `429` 반환, `/approve` `Cache-Control: no-store` 및 만료 코드 정리, `exchangeAuthorizationCode()` `redirectUri`/`audience` 불일치 시 코드 즉시 폐기, 활성 `tokens` 1,000건 상한(오래된 항목 제거), `/mcp` 연결 종료 시 `server.close()` rejection 방어, `oauth.json`/`connection.json`/`gmail.json` 임시 파일 실패 정리, `gmail.ts` `login()` `indexOf('?')`·`settled` 가드·만료 타이머 해제 및 `send()` HTTP 200 `null`/비JSON 응답 방어, `service.sock` 동기 해제 및 `update.ts` `service.sqlite` 잠금 기반 유휴 확인·메타데이터 타입 검증·50 MiB 스트림 상한 읽기, `quickTunnel()` `failed`/`resolved` 가드 및 리스너 정리, `GEMINI_LOCAL_PORT` 공백/범위 검증, `read()`/`write()` 디렉터리 거부, `diffPage`/`readRange`/`searchFiles`/`globFiles`/`setCheck` 입력 검증, `updates()` `next_cursor.messages` 실제 마지막 `seq` 보정 및 `activityLimit === 0` 보존, CLI `check set` `--` 이전 옵션 파싱 및 `rules set` 충돌 옵션 거부.
+- **검증**: 보안·성능 회귀 테스트(`test/hardening.test.mjs` 13건 포함) 전체 91건 통과.

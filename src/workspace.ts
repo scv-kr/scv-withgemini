@@ -1,15 +1,14 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createReadStream, lstat as statEntry, readFile as readContents } from 'node:fs'
+import { createReadStream, lstat as statEntry } from 'node:fs'
 import {
-  chmod, mkdir, realpath, readdir, rename, writeFile, mkdtemp, rm,
+  chmod, mkdir, readFile, realpath, readdir, rename, writeFile, mkdtemp, rm,
 } from 'node:fs/promises'
 import { join, resolve, dirname, basename, relative } from 'node:path'
 import { homedir } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 
 const lstat = promisify(statEntry)
-const readFile = promisify(readContents)
 const gitExec = promisify(execFile)
 const pending = new Map<string, Promise<void>>()
 
@@ -276,6 +275,7 @@ const RESTRICTED_NAME =
 
 async function safePath(root: string, path: string, create = false) {
   if (path === '.') return root
+  if (path.includes('\0')) throw Error('Restricted path')
   let current = root
   for (const part of path.split('/')) {
     if (!part || part === '.' || part === '..' || RESTRICTED_NAME.test(part))
@@ -303,12 +303,16 @@ export async function list(root: string, path: string) {
 export async function readRange(
   root: string, path: string, start: number, end: number | undefined, signal: AbortSignal,
 ) {
-  if (end !== undefined && end < start) throw Error('end_line must be at least start_line')
+  if (!Number.isSafeInteger(start) || start < 1)
+    throw Error('start_line must be at least 1')
+  if (end !== undefined && (!Number.isSafeInteger(end) || end < start))
+    throw Error('end_line must be at least start_line')
+  if (start === 1 && end === undefined) return read(root, path, signal)
   const file = await safePath(root, path)
   const stream = createReadStream(file, { encoding: 'utf8', signal })
   let line = 1
   let bytes = 0
-  let content = ''
+  const parts: string[] = []
   for await (const chunk of stream) {
     let pos = 0
     while (pos < chunk.length) {
@@ -318,29 +322,34 @@ export async function readRange(
         const part = chunk.slice(pos, next)
         bytes += Buffer.byteLength(part)
         if (bytes > 1048576) throw Error('Range too large. Request fewer lines.')
-        content += part
+        parts.push(part)
       }
       if (newline >= 0) {
-        if (line === end) return content
+        if (line === end) return parts.join('')
         line++
       }
       pos = next
     }
   }
-  return content
+  return parts.join('')
 }
 
-export async function read(root: string, path: string) {
+export async function read(root: string, path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const file = await safePath(root, path)
-  if ((await lstat(file)).size > 1048576) throw Error('File too large')
-  return readFile(file, 'utf8')
+  const stat = await lstat(file)
+  if (!stat.isFile()) throw Error('Not a regular file')
+  if (stat.size > 1048576) throw Error('File too large')
+  return signal ? readFile(file, { encoding: 'utf8', signal }) : readFile(file, 'utf8')
 }
 export async function write(root: string, path: string, content: string) {
   const file = await safePath(root, path)
   if (file === root || Buffer.byteLength(content) > 1048576)
     throw Error('Invalid file or size')
-  await safePath(root, dirname(path), true)
+  const parent = dirname(path)
+  if (parent !== '.') await safePath(root, parent, true)
   const existing = await statIfPresent(file)
+  if (existing?.isDirectory()) throw Error('Invalid file or size')
   const tmp = join(dirname(file), '.' + basename(file) + randomUUID())
   await writeFile(tmp, content, {
     flag: 'wx',
@@ -461,6 +470,8 @@ export async function globFiles(
   signal?: AbortSignal,
   cursor?: string,
 ) {
+  if (!Number.isFinite(maxResults) || maxResults < 1)
+    throw Error('maxResults must be at least 1')
   const re = globToRegExp(pattern)
   const files: string[] = []
   let truncated = false
@@ -486,7 +497,9 @@ type SearchMatch = {
   after?: string[]
 }
 
-function searchDecoder(sample: Buffer) {
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+function searchDecoder(sample: Buffer, reuseUtf8 = false) {
   let encoding = 'utf-8'
   if (sample[0] === 0xff && sample[1] === 0xfe) encoding = 'utf-16le'
   else if (sample[0] === 0xfe && sample[1] === 0xff) encoding = 'utf-16be'
@@ -501,7 +514,9 @@ function searchDecoder(sample: Buffer) {
     if (even === 0 && odd >= pairs * 0.75) encoding = 'utf-16le'
     if (odd === 0 && even >= pairs * 0.75) encoding = 'utf-16be'
   }
-  return new TextDecoder(encoding, { fatal: true })
+  return reuseUtf8 && encoding === 'utf-8'
+    ? utf8Decoder
+    : new TextDecoder(encoding, { fatal: true })
 }
 
 function excerpt(text: string, index = 0, width = 0) {
@@ -604,6 +619,18 @@ async function scanText(
     }
   }
 
+  if (Array.isArray(chunks) && chunks.length === 1) {
+    signal?.throwIfAborted()
+    const buf = chunks[0]
+    const dec = searchDecoder(buf, true)
+    const text = dec.decode(buf)
+    if (text.includes('\0')) return null
+    if (!regex && !text.includes(query)) return { matches: [], more: false, skipped: 0 }
+    consume(text)
+    if (cr) append('\r')
+    if (head.length || lineNumber === 1) finishLine()
+    return { matches, more, skipped }
+  }
   for await (const chunk of chunks) {
     signal?.throwIfAborted()
     decoder ??= searchDecoder(chunk)
@@ -632,6 +659,10 @@ export async function searchFiles(
   cursor?: { path: string; line: number },
   context = 0,
 ) {
+  if (!Number.isFinite(maxResults) || maxResults < 1)
+    throw Error('maxResults must be at least 1')
+  if (!Number.isFinite(context) || context < 0)
+    throw Error('context must be non-negative')
   const re = isRegex ? new RegExp(query) : null
   const matches: SearchMatch[] = []
   const stats = {
@@ -700,9 +731,12 @@ export async function searchFiles(
 async function diffPage(
   cwd: string, args: string[], cursor?: string, signal?: AbortSignal,
 ) {
-  const [rawOffset, previous] = cursor?.split(':') ?? ['0']
+  const parts = cursor?.split(':') ?? ['0']
+  if (parts.length > 2) throw Error('Invalid diff cursor')
+  const [rawOffset, previous] = parts
   const offset = Number(rawOffset)
-  if (!Number.isSafeInteger(offset)) throw Error('Invalid diff cursor')
+  if (!/^\d+$/.test(rawOffset) || !Number.isSafeInteger(offset) || offset < 0)
+    throw Error('Invalid diff cursor')
   const child = spawn('git', args, {
     cwd, signal, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
@@ -756,7 +790,9 @@ export async function gitInfo(
     args.push('diff', '--no-ext-diff', '--no-textconv')
     if (opts.staged) args.push('--staged')
   } else {
-    const n = Math.min(Math.max(opts.limit ?? 10, 1), 50)
+    const n = Number.isFinite(opts.limit)
+      ? Math.min(Math.max(Math.trunc(opts.limit!), 1), 50)
+      : 10
     args.push('log', `--max-count=${n}`, '--oneline')
   }
   if (opts.path) {
@@ -844,10 +880,9 @@ export async function runExec(
   const stderr = collect(child.stderr)
   const abort = () => stop('cancel')
   signal.addEventListener('abort', abort, { once: true })
-  const timer = setTimeout(
-    () => stop('timeout'),
-    Math.min(Math.max(timeoutSecs, 1), 300) * 1000,
-  )
+  const timeoutMs =
+    Math.min(Math.max(Number.isFinite(timeoutSecs) ? timeoutSecs : 120, 1), 300) * 1000
+  const timer = setTimeout(() => stop('timeout'), timeoutMs)
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject)

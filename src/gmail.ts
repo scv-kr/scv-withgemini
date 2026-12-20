@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -144,18 +144,31 @@ scv-withgemini gmail-login "/mnt/c/Users/사용자명/Downloads/client_secret_�
       code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     }).toString()
-    const signal = AbortSignal.timeout(300000)
+    const expiry = new AbortController()
+    const timer = setTimeout(() => expiry.abort(), 300000)
     const code = await new Promise<string>((resolve, reject) => {
-      signal.addEventListener('abort', () => reject(Error('Login expired')), {
+      let settled = false
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        fn()
+      }
+      expiry.signal.addEventListener('abort', () => finish(() => reject(Error('Login expired'))), {
         once: true,
       })
       server.on('request', (req, res) => {
+        if (settled) {
+          res.writeHead(409).end('Already handled')
+          return
+        }
+        const rawUrl = req.url ?? ''
+        const qIndex = rawUrl.indexOf('?')
         const callback = new URL(redirect_uri)
-        callback.search = (req.url ?? '').split('?')[1] ?? ''
+        callback.search = qIndex >= 0 ? rawUrl.slice(qIndex + 1) : ''
         if (
           req.method !== 'GET' ||
           req.headers.host !== callback.host ||
-          !req.url?.startsWith('/?') ||
+          !rawUrl.startsWith('/?') ||
           callback.searchParams.get('state') !== state
         ) {
           res.writeHead(400).end('Invalid request')
@@ -164,11 +177,11 @@ scv-withgemini gmail-login "/mnt/c/Users/사용자명/Downloads/client_secret_�
         const value = callback.searchParams.get('code')
         res.setHeader('Cache-Control', 'no-store')
         res.end('Return to the terminal to check authorization.')
-        if (value) resolve(value)
-        else reject(Error('Consent denied'))
+        if (value) finish(() => resolve(value))
+        else finish(() => reject(Error('Consent denied')))
       })
       show(url.href)
-    })
+    }).finally(() => clearTimeout(timer))
     const grant = await token({
       ...credentials,
       code,
@@ -183,8 +196,13 @@ scv-withgemini gmail-login "/mnt/c/Users/사용자명/Downloads/client_secret_�
     })
     if (!config.success) throw Error('Google did not issue an offline grant')
     const tmp = filename(dir) + '.' + random()
-    writeFileSync(tmp, JSON.stringify(config.data), { mode: 0o600, flag: 'wx' })
-    renameSync(tmp, filename(dir))
+    try {
+      writeFileSync(tmp, JSON.stringify(config.data), { mode: 0o600, flag: 'wx' })
+      renameSync(tmp, filename(dir))
+    } catch (error) {
+      rmSync(tmp, { force: true })
+      throw error
+    }
   } finally {
     server.close()
     server.closeIdleConnections()
@@ -268,7 +286,7 @@ export function gmail(dir: string) {
           body: JSON.stringify({ raw }),
         },
       )
-      if (response.ok && (await response.json()).id) return
+      if (response.ok && (await response.json().catch(() => null))?.id) return
       const retry = attempt === 0 && await limited(response)
       if (!response.bodyUsed) await response.body?.cancel()
       if (!retry) throw Error('Gmail send failed (' + response.status + ')')

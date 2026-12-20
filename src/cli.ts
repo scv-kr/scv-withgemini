@@ -113,17 +113,18 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     )
   }
   if (group === 'check') {
-    const path = flag(rest, '--workspace')
+    const sep = sub === 'set' ? rest.indexOf('--') : -1
+    const opts = sep === -1 ? rest : rest.slice(0, sep)
+    const path = flag(opts, '--workspace')
     if (!path) throw Error('Missing --workspace <path>')
     const ws = await realpath(path).catch(() => resolve(path))
     if (await projectRoot(ws) !== project) throw Error('Workspace belongs to another project')
     if (sub === 'set') {
-      const name = flag(rest, '--name')
+      const name = flag(opts, '--name')
       if (!name) throw Error('Missing --name <name>')
-      const sep = rest.indexOf('--')
       if (sep === -1 || sep + 1 >= rest.length)
         throw Error('Missing command after --')
-      const timeoutRaw = flag(rest.slice(0, sep), '--timeout-secs')
+      const timeoutRaw = flag(opts, '--timeout-secs')
       let timeoutSecs = 120
       if (timeoutRaw !== undefined) {
         timeoutSecs = Number(timeoutRaw)
@@ -162,8 +163,14 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     if (sub === 'set') {
       const clearText = rest.includes('--clear-text')
       const clearBranch = rest.includes('--clear-branch')
-      const text = clearText ? null : flag(rest, '--text')
-      const branch = clearBranch ? null : flag(rest, '--branch')
+      const textVal = flag(rest, '--text')
+      const branchVal = flag(rest, '--branch')
+      if (clearText && textVal !== undefined)
+        throw Error('Cannot combine --text and --clear-text')
+      if (clearBranch && branchVal !== undefined)
+        throw Error('Cannot combine --branch and --clear-branch')
+      const text = clearText ? null : textVal
+      const branch = clearBranch ? null : branchVal
       if (text === undefined && branch === undefined)
         throw Error(
           'Specify --text <text>, --clear-text, --branch <name>, or --clear-branch',
