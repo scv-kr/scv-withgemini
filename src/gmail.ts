@@ -220,11 +220,12 @@ async function reserveSend(dir: string, target: string, signal?: AbortSignal) {
     for (;;) {
       const wait = await retryBusy(() => {
         const now = Date.now()
-        const result = db.prepare(`INSERT INTO attempts VALUES (?,?)
-          ON CONFLICT(target) DO UPDATE SET at=excluded.at WHERE attempts.at<=?`)
+        const result = db.prepare(`INSERT INTO attempts
+          SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE at>?)
+          ON CONFLICT(target) DO UPDATE SET at=excluded.at`)
           .run(target, now, now - sendInterval)
         if (result.changes) return 0
-        const row = db.prepare('SELECT at FROM attempts WHERE target=?').get(target)!
+        const row = db.prepare('SELECT MAX(at) AS at FROM attempts').get()!
         return Math.max(1, Number(row.at) + sendInterval - now)
       }, signal)
       if (!wait) return

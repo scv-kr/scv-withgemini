@@ -16,6 +16,20 @@ import { gmail } from '../dist/gmail.js'
 import { quickTunnel } from '../dist/tunnel.js'
 import { useUpdate } from '../dist/update.js'
 
+test('glob preserves nested matches, partial prefixes and cursors', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'glob-prefix-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const name of ['src', 'src2', 'other']) {
+    mkdirSync(join(dir, name, 'lib'), { recursive: true })
+    writeFileSync(join(dir, name, 'lib', 'a.ts'), '')
+  }
+  assert.deepEqual((await globFiles(dir, './src/lib/**/*.ts')).files, ['src/lib/a.ts'])
+  const page = await globFiles(dir, 'sr*/**/*.ts', '.', 1)
+  assert.equal(page.next_cursor, 'src/lib/a.ts')
+  assert.deepEqual((await globFiles(dir, 'sr*/**/*.ts', '.', 1, undefined, page.next_cursor)).files, ['src2/lib/a.ts'])
+  assert.deepEqual((await globFiles(dir, 'lib/*.ts', 'src')).files, ['src/lib/a.ts'])
+})
+
 test('service rejects invalid GEMINI_LOCAL_PORT values', () => {
   for (const bad of ['abc', '-1', '70000', '12.5']) {
     const res = spawnSync(
@@ -296,6 +310,11 @@ test('workspace blocks directory read/write, symlinks, hardlinks, and restricted
   writeFileSync(join(dir, 'cert.pem'), 'PEM')
   symlinkSync(join(outside, 'secret.txt'), join(dir, 'sym.txt'))
   linkSync(join(outside, 'secret.txt'), join(dir, 'hard.txt'))
+  assert.deepEqual((await globFiles(dir, '**/*.txt')).files, [])
+  const scanned = await searchFiles(dir, 'secret')
+  assert.equal(scanned.scanned_files, 0)
+  assert.equal(scanned.skipped_unreadable, 0)
+  assert.deepEqual(scanned.matches, [])
 
   await assert.rejects(() => read(dir, 'sub'), /Not a regular file/)
   await assert.rejects(() => write(dir, 'sub', 'x'), /Invalid file or size/)

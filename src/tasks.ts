@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { lstat } from 'node:fs/promises'
 import { isManagedClone, projectRoot, serialized, syncClone, workspace } from './workspace.js'
 
-export const toolRevision = 5
+export const toolRevision = 6
 const now = () => new Date(Date.now()).toISOString()
 export const terminal = (state: string) =>
   ['completed', 'failed', 'cancelled'].includes(state)
@@ -162,7 +162,8 @@ export class Tasks {
         job.managed = true
       this.write(job, true)
       for (const m of messages) this.insertMessage(job.id, m)
-      for (const line of activity) this.append(job.id, line)
+      let offset = 0
+      for (const line of activity) offset = this.append(job.id, line, offset)
     }
     this.db.exec(`
       CREATE INDEX owner_messages ON task_messages(task,seq)
@@ -203,6 +204,7 @@ export class Tasks {
     }
   }
   private write(t: Job, legacy = false) {
+    this.cachedQueue = undefined
     this.written = true
     const {
       id,
@@ -238,14 +240,20 @@ export class Tasks {
       ON CONFLICT(id) DO UPDATE SET data=excluded.data,state=excluded.state,summary=excluded.summary`,
     ).run(id, JSON.stringify(t), state, JSON.stringify(summary), this.project ?? null)
   }
+  private cachedQueue?: { version: ReturnType<Tasks['dataVersion']>; busy: boolean; positions: Map<string, number> }
   private queue() {
-    const rows = this.stmt(`
-      SELECT id,state FROM tasks WHERE (state NOT IN (${closed}))=1
-      ORDER BY (state='accepted') DESC, rowid`).all()
-    return {
-      busy: rows[0]?.state === 'accepted',
-      positions: new Map(rows.map((row, index) => [String(row.id), index + 1])),
-    }
+    const version = this.dataVersion()
+    if (this.cachedQueue && this.cachedQueue.version === version) return this.cachedQueue
+    const row = this.stmt(`
+      SELECT json_group_array(id) FILTER (WHERE state='accepted') AS accepted,
+             json_group_array(id) FILTER (WHERE state!='accepted') AS waiting
+      FROM (SELECT id,state FROM tasks WHERE (state NOT IN (${closed}))=1 ORDER BY rowid)
+    `).get()!
+    const positions = new Map<string, number>()
+    for (const id of JSON.parse(String(row.accepted))) positions.set(id, positions.size + 1)
+    const busy = positions.size > 0
+    for (const id of JSON.parse(String(row.waiting))) positions.set(id, positions.size + 1)
+    return this.cachedQueue = { version, busy, positions }
   }
   metrics(t: Job, queue?: ReturnType<Tasks['queue']>) {
     if (terminal(t.state) || !t.created_at) return wakeMetrics(t)
@@ -449,34 +457,36 @@ export class Tasks {
       }
     }, false)
   }
-  private append(id: string, line: string) {
+  private append(id: string, line: string, offset: number) {
+    const end = offset + Buffer.byteLength(line) + 1
     this.stmt('INSERT INTO task_activity VALUES(?,?,?)')
-      .run(id, this.offset(id) + Buffer.byteLength(line) + 1, line)
+      .run(id, end, line)
+    return end
   }
   private insertMessage(id: string, m: Message) {
     this.stmt('INSERT INTO task_messages VALUES(?,?,?)')
       .run(id, m.seq, JSON.stringify(m))
   }
-  private record(t: Job, event: string, note?: string) {
+  private record(t: Job, event: string, note?: string, offset = this.offset(t.id)) {
     t.updated_at = now()
     const line = t.updated_at + ' ' + event
     const { messages, activity, ...data }: Job & Partial<FullJob> = t
     this.write(data)
     if (note) {
       const initial = t.updated_at + ' ' + note
-      this.append(t.id, initial)
+      offset = this.append(t.id, initial, offset)
       activity?.push(initial)
     }
-    this.append(t.id, line)
-    this.revisions.set(t, this.offset(t.id))
+    this.revisions.set(t, this.append(t.id, line, offset))
     activity?.push(line)
     return t
   }
   save(t: Job, event: string) {
     return this.transaction(() => {
-      if (this.revisions.get(t) !== this.offset(t.id))
+      const offset = this.offset(t.id)
+      if (this.revisions.get(t) !== offset)
         throw Error('Task changed. Reload before retrying.')
-      return this.record(t, event)
+      return this.record(t, event, undefined, offset)
     })
   }
   async create(
@@ -591,7 +601,7 @@ export class Tasks {
       const seq = this.lastMessage(t.id) + 1
       const message = { seq, actor, text, at: now() }
       this.insertMessage(t.id, message)
-      this.record(t, actor + ' message')
+      this.record(t, actor + ' message', undefined, this.revisions.get(latest))
       if ('messages' in t && Array.isArray(t.messages)) t.messages.push(message)
       return seq
     })
@@ -603,27 +613,44 @@ export class Tasks {
     t.state = 'cancelled'
     return this.save(t, t.state)
   }
-  private nextJob(): Job | null {
-    const row = this.db.prepare(
+  private nextJob(knownId?: string, parallelWith?: string): Job | null {
+    if (parallelWith) {
+      const active = this.stmt("SELECT data FROM tasks WHERE state='accepted' LIMIT 2").all()
+      if (active.length !== 1) return null
+      const current: Job = JSON.parse(String(active[0].data))
+      if (current.id !== parallelWith || current.kind !== 'review' || current.session) return null
+      const row = this.stmt(
+        `SELECT data FROM tasks WHERE (state NOT IN (${closed}))=1 AND state!='accepted' ORDER BY rowid LIMIT 1`,
+      ).get()
+      if (!row) return null
+      const next: Job = JSON.parse(String(row.data))
+      if (next.kind !== 'review' || next.session) return null
+      const a = current.workspace + sep
+      const b = next.workspace + sep
+      return a.startsWith(b) || b.startsWith(a) ? null : next
+    }
+    const known = knownId && this.stmt("SELECT data FROM tasks WHERE id=? AND state='accepted'").get(knownId)
+    const row = known || this.stmt(
       "SELECT data FROM tasks WHERE state='accepted' ORDER BY rowid LIMIT 1",
-    ).get() ?? this.db.prepare(
+    ).get() || this.stmt(
       `SELECT data FROM tasks WHERE (state NOT IN (${closed}))=1 ORDER BY rowid LIMIT 1`,
     ).get()
     return row ? JSON.parse(String(row.data)) : null
   }
-  async claim(compact = false, knownId?: string, limit = 32, signal?: AbortSignal) {
+  async claim(compact = false, knownId?: string, limit = 32, signal?: AbortSignal, parallelWith?: string) {
     return serialized('gemini:claim', async () => {
-      const candidate = await retryBusy(() => this.nextJob(), signal)
+      const select = () => this.nextJob(knownId, parallelWith)
+      const candidate = await retryBusy(select, signal)
       if (!candidate) return { task: null }
       const note = candidate.managed && candidate.state !== 'accepted'
         ? await syncClone(candidate.workspace, signal)
         : undefined
-      return retryBusy(() => this.accept(candidate, note, compact, knownId, limit), signal)
+      return retryBusy(() => this.accept(candidate, note, compact, knownId, limit, select), signal)
     })
   }
-  private accept(candidate: Job, note: string | undefined, compact: boolean, knownId: string | undefined, limit: number) {
+  private accept(candidate: Job, note: string | undefined, compact: boolean, knownId: string | undefined, limit: number, select: () => Job | null) {
     return this.transaction(() => {
-      const info = this.nextJob()
+      const info = select()
       if (!info || candidate.id !== info.id || candidate.workspace !== info.workspace)
         throw Error('Assignment changed. Call get_assignment again.')
       const resumed = info.state === 'accepted'

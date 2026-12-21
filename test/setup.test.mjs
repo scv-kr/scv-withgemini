@@ -32,6 +32,9 @@ test('interactive setup guides Gmail OAuth, cloudflared install, fixed domain, a
   assert.match(text, /\[맞춤설정\] → \[커넥터\] 선택 → \[\+ 맞춤\]/)
   assert.match(text, /https:\/\/cirgemini\.botsns\.com\/mcp/)
   assert.match(text, /approvalKey/)
+  assert.match(text, /parallel_with.*병렬로 실행.*known_task_id.*제출 직후 get_assignment/)
+  assert.match(text, /조회가 성공하면 SCV-Gemini 라벨.*라벨이 적용된 뒤에만 보관처리/)
+  assert.match(text, /삭제하거나 휴지통으로 보내지 마세요/)
   assert.match(text, /from:cirkrofficial@gmail\.com subject:"SCV Gemini wake"/)
 })
 
@@ -50,6 +53,7 @@ test('interactive setup supports skipping Gmail and selecting secondary Quick Tu
   assert.match(text, /cloudflared 설치 및 로그인 상태가 확인되었습니다/)
   assert.match(text, /테스트용 1회성 Quick Tunnel/)
   assert.match(text, /trycloudflare\.com/)
+  assert.match(text, /parallel_with.*병렬로 실행.*known_task_id.*제출 직후 get_assignment/)
   assert.match(text, /gemini-workspace의 get_assignment를 호출/)
   assert.doesNotMatch(text, /subject:"SCV Gemini wake"/)
 })

@@ -221,15 +221,16 @@ export async function runInteractiveSetup(deps: SetupDeps = {}): Promise<void> {
     print('     (approvalKey는 외부에 공유하지 마세요.)')
 
     print('\n[8단계] Gemini 에이전트에게 전달할 문구')
+    const queueGuide = '리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment를 다시 호출해 큐가 빌 때까지 반복하세요.'
     if (email) {
       print('  아래 문구를 복사해 Gemini 에이전트에게 그대로 전달하세요:\n')
       print(
-        `  from:${email} subject:"SCV Gemini wake" 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 get_assignment를 호출하세요. 작업 지시와 규칙을 확인하고 진행 상황은 post_message, 결과는 submit_result로 전달하세요. 알림이 묶일 수 있으므로 제출 후 다시 작업을 확인하세요.`,
+        `  from:${email} subject:"SCV Gemini wake" 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 get_assignment를 호출하세요. 조회가 성공하면 SCV-Gemini 라벨이 없을 때만 만들고, 확인한 알림 메일에만 이 라벨을 붙이세요. 라벨이 적용된 뒤에만 보관처리해 받은편지함에서 빼세요. 삭제하거나 휴지통으로 보내지 마세요. 작업 지시와 규칙을 확인하고 진행 상황은 post_message, 결과는 submit_result로 전달하세요. ${queueGuide}`,
       )
     } else {
       print('  아래 문구를 복사해 Gemini 에이전트에게 전달하세요:\n')
       print(
-        '  gemini-workspace의 get_assignment를 호출해 대기 중인 작업이 있는지 확인하세요. 작업 지시와 규칙을 확인하고 진행 상황은 post_message, 결과는 submit_result로 전달하세요.',
+        `  gemini-workspace의 get_assignment를 호출해 대기 중인 작업이 있는지 확인하세요. 작업 지시와 규칙을 확인하고 진행 상황은 post_message, 결과는 submit_result로 전달하세요. ${queueGuide}`,
       )
     }
   } catch (error) {

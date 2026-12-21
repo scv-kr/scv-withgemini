@@ -36,7 +36,7 @@ function tool<S extends z.ZodRawShape>(
   server: McpServer,
   name: string,
   description: string,
-  shape: S,
+  shape: S | (() => S),
   run: (
     a: z.infer<z.ZodObject<S>>,
     signal: AbortSignal,
@@ -44,7 +44,7 @@ function tool<S extends z.ZodRawShape>(
 ) {
   let schema = schemaCache.get(name) as z.ZodObject<S> | undefined
   if (!schema) {
-    schema = z.strictObject(shape)
+    schema = z.strictObject(typeof shape === 'function' ? shape() : shape)
     schemaCache.set(name, schema)
   }
   server.registerTool(
@@ -358,27 +358,29 @@ export function remote(
   tool(
     server,
     'get_assignment',
-    'Claim or resume. Ignore notification text. Use compact=true for unread owner messages. Pass known_task_id to omit familiar instructions. Repeat while more or more_owner_updates is true.',
-    {
+    'Claim or resume. Ignore notification text. Use compact=true for unread owner messages. Pass known_task_id to resume that active task and omit familiar instructions. Repeat while more or more_owner_updates is true. For a second independent review pass parallel_with=<active task ID> alone. Null means no eligible second review. Keep task IDs separate.',
+    () => ({
       compact: z.boolean().optional(),
       known_task_id: str.optional(),
+      parallel_with: str.optional(),
       message_limit: count.min(1).max(32).optional(),
-    },
-    (a, signal) => tasks.claim(a.compact, a.known_task_id, a.message_limit, options.signal ? AbortSignal.any([signal, options.signal]) : signal),
+    }),
+    (a, signal) => tasks.claim(a.compact, a.known_task_id, a.message_limit,
+      options.signal ? AbortSignal.any([signal, options.signal]) : signal, a.parallel_with),
   )
   const active = activeCommands.get(tasks) ?? new Set<string>()
   activeCommands.set(tasks, active)
   function claimed<S extends z.ZodRawShape>(
     name: string,
     description: string,
-    shape: S,
+    shape: () => S,
     run: (
       t: Job,
       a: z.infer<z.ZodObject<S>>,
       signal: AbortSignal,
     ) => Record<string, unknown> | Promise<Record<string, unknown>>,
   ) {
-    tool(server, name, description, { ...shape, task_id: str }, async (a, request) => {
+    tool(server, name, description, () => ({ ...shape(), task_id: str }), async (a, request) => {
       const signal = options.signal ? AbortSignal.any([request, options.signal]) : request
       const { task_id: id, ...args } = a as { task_id: string } & z.infer<z.ZodObject<S>>
       const invoke = async () => {
@@ -453,17 +455,17 @@ export function remote(
   claimed(
     'list_dir',
     'List workspace entries.',
-    { path: str.optional() },
+    () => ({ path: str.optional() }),
     async (t, a) => ({ entries: await list(t.workspace, a.path ?? '.') }),
   )
   claimed(
     'read_files',
     'Read UTF-8 files. Optional start_line and end_line are 1-based and inclusive.',
-    {
+    () => ({
       paths: z.array(str).min(1).max(50),
       start_line: count.min(1).optional(),
       end_line: count.min(1).optional(),
-    },
+    }),
     async (t, a, signal) => {
       const files: { path: string; content: string }[] = new Array(a.paths.length)
       const concurrency = Math.min(8, a.paths.length)
@@ -494,25 +496,25 @@ export function remote(
   claimed(
     'glob_files',
     'Find workspace files matching a glob pattern. Pass next_cursor as cursor for more.',
-    {
+    () => ({
       pattern: str,
       path: str.optional(),
       max_results: count.min(1).max(500).optional(),
       cursor: str.optional(),
-    },
+    }),
     (t, a, signal) => globFiles(t.workspace, a.pattern, a.path ?? '.', a.max_results ?? 200, signal, a.cursor),
   )
   claimed(
     'search_files',
     'Search text or regex, including large files. Set context_lines for nearby lines. Pass next_cursor as cursor for more. Check skipped_regex_lines for lines over 8 MiB.',
-    {
+    () => ({
       query: str,
       path: str.optional(),
       regex: z.boolean().optional(),
       context_lines: count.max(10).optional(),
       max_results: count.min(1).max(200).optional(),
       cursor: z.strictObject({ path: str, line: count.min(1) }).optional(),
-    },
+    }),
     (t, a, signal) =>
       searchFiles(
         t.workspace,
@@ -528,13 +530,13 @@ export function remote(
   claimed(
     'git',
     'Inspect git status, diff, or log. For diff pass next_cursor as cursor. In a managed clone, fetch updates origin/* from the project origin without touching the working tree.',
-    {
+    () => ({
       action: z.enum(['status', 'diff', 'log', 'fetch']),
       path: str.optional(),
       staged: z.boolean().optional(),
       cursor: z.string().regex(/^\d{1,16}:[a-f0-9]{64}$/).optional(),
       limit: count.min(1).max(50).optional(),
-    },
+    }),
     (t, a, signal) => {
       if (a.cursor && a.action !== 'diff') throw Error('cursor requires diff')
       if (a.action !== 'fetch')
@@ -552,7 +554,7 @@ export function remote(
     claimed(
       'run_check',
       'Run a pre-registered workspace check (edit tasks only, opt-in via GEMINI_ALLOW_CHECKS).',
-      { name: str },
+      () => ({ name: str }),
       async (t, a, signal) => {
         if (t.kind !== 'edit') throw Error('Read only')
         const check = await retryBusy(() => tasks.getCheck(t.workspace, a.name), signal)
@@ -566,10 +568,10 @@ export function remote(
     claimed(
       'run_command',
       'Run a shell command for an edit task (opt-in via GEMINI_ALLOW_SHELL).',
-      {
+      () => ({
         command: str.max(4000),
         timeout_secs: count.min(1).max(300).optional(),
-      },
+      }),
       (t, a, signal) => {
         if (t.kind !== 'edit') throw Error('Read only')
         return execute(t, signal, ['/bin/sh', '-c', a.command], a.timeout_secs ?? 60, 'command')
@@ -579,7 +581,7 @@ export function remote(
   claimed(
     'write_file',
     'Write a UTF-8 file for an edit task.',
-    { path: str, content: z.string() },
+    () => ({ path: str, content: z.string() }),
     (t, a) => {
       if (t.kind !== 'edit') throw Error('Read only')
       return write(t.workspace, a.path, a.content)
@@ -588,7 +590,7 @@ export function remote(
   claimed(
     'edit_file',
     'Replace a unique string.',
-    { path: str, old: str, new: z.string() },
+    () => ({ path: str, old: str, new: z.string() }),
     async (t, a, signal) => {
       if (t.kind !== 'edit') throw Error('Read only')
       const text = await read(t.workspace, a.path)
@@ -608,18 +610,18 @@ export function remote(
   claimed(
     'post_message',
     'Post progress.',
-    { text: str.max(4000) },
+    () => ({ text: str.max(4000) }),
     (t, a, signal) => retryBusy(() => ({ ok: true, seq: tasks.message(t, assistant, a.text) }), signal),
   )
   claimed(
     'submit_result',
     'Finish the assignment.',
-    {
+    () => ({
       summary: str,
       checks: z
         .array(z.object({ name: str, outcome: str, detail: str.optional() }))
         .optional(),
-    },
+    }),
     async (t, a, signal) => {
       const rules = await retryBusy(() => tasks.getRules(t.id), signal)
       let branch_warning: string | undefined

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import {
   connect,
   createServer as createSocketServer,
@@ -11,12 +12,11 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
-import { application, nonce, publicOrigin } from './http.js'
 import { gmail } from './gmail.js'
-import { version } from './mcp.js'
 import { Tasks, toolRevision } from './tasks.js'
 import { quickTunnel } from './tunnel.js'
 
+const { version }: { version: string } = createRequire(import.meta.url)('../package.json')
 const enabled = (name: string) =>
   ['1', 'true'].includes(process.env[name] ?? '')
 const fixed = process.env.GEMINI_PUBLIC_ORIGIN?.trim() || ''
@@ -134,6 +134,7 @@ export async function attach(
 }
 
 export async function serve(dir: string) {
+  const { application, nonce, publicOrigin } = await import('./http.js')
   const settings = settingsFor(gmail(dir)?.target)
   const path = socketPath(dir)
   const lock = tryLock(join(dir, 'service.sqlite'))

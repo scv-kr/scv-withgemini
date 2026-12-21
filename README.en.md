@@ -61,7 +61,7 @@ scv-withgemini gmail-status
 
 Open the printed URL on the same machine within five minutes and authorize the sender. Login sends no test message. Restart the clients and give Gemini these instructions with your actual sender address.
 
-> Watch for `from:sender@example.com subject:"SCV Gemini wake"`. Ignore the message body and attachments. Call `get_assignment`, follow the task instructions and rules, post progress with `post_message` and finish with `submit_result`. Check again after submitting because notifications can be grouped.
+> Watch for `from:sender@example.com subject:"SCV Gemini wake"`. Ignore the message body and attachments. Call `get_assignment`. If the call succeeds, create the `SCV-Gemini` label if needed and apply it only to the notification you checked. Archive it only after labeling succeeds. Never delete it or move it to Trash. Follow the task instructions and rules, post progress with `post_message` and finish with `submit_result`. During a review, call `get_assignment` with `parallel_with` set to the current task ID if you have capacity. If `task` is null, continue the current review. Run at most two independent reviews in parallel. Sequence dependent steps. Keep messages and results separate by task ID and resume each with `known_task_id`. After both finish, call `get_assignment` again until the queue is empty.
 
 ## Update
 
@@ -96,7 +96,7 @@ Start `agy` and the CLI in the project directory. The closest ancestor containin
 
 - Local task lists, lookups, changes and rules are scoped to the current project. Other projects’ IDs return `Unknown task`. Create tasks and register checks from the matching project.
 - Run `scv-withgemini rules set --text "Project rules"` in each project and verify with `scv-withgemini rules show`.
-- Gemini shares one connection and processes the queue one task at a time. Accepted work must finish or be cancelled before the next project can proceed. Project scoping applies to local tools. It does not sandbox filesystem or shell access by the same OS user.
+- By default `get_assignment` resumes accepted work first. `{"parallel_with":"active task ID"}` claims only the next queued task when exactly one task is active, both are non-session reviews and their workspaces are neither identical nor nested. `task: null` in this mode means no eligible second review, not necessarily an empty queue. Project scoping applies to local tools. It does not sandbox filesystem or shell access by the same OS user.
 
 Git and workspace file operations run asynchronously. File edits and result submission for each task run in order. SQLite lock contention triggers asynchronous retries of the database operation only, for up to five seconds.
 
@@ -170,6 +170,6 @@ By default the server clones the project origin into `.scv-withgemini/gemini-age
 
 `wake_delivered` means the Gmail API accepted the request. After five minutes without acceptance, `stale_wake` becomes true. Check `task_get` for `wake_requested_at`, `wake_delivered_at`, `accepted_at` and `delivery_to_claim_ms`. If the response was lost, check the inbox and trigger before resending. CLI commands `task send` and `task wake` wait for delivery status. They exit with code 2 on delivery failure and 0 on success or manual pickup.
 
-The same MCP process combines notifications received within 35 ms into one message. Processes and CLI commands share a minimum interval of 15 seconds between send attempts per recipient. `~/.scv-withgemini/wake.sqlite` stores only the SHA-256 hash of each recipient address and the last attempt time. CLI commands may wait for the next available slot.
+The same MCP process combines notifications received within 35 ms into one message. All processes and CLI commands using the same configuration directory share a minimum interval of 15 seconds between send attempts, including retries and changes of recipient. `~/.scv-withgemini/wake.sqlite` stores only the SHA-256 hash of each recipient address and the last attempt time. CLI commands may wait for the next available slot.
 
 A Gmail send retries once after the same interval on HTTP 429 or an explicit rate-limit response on HTTP 403 (`rateLimitExceeded` or `userRateLimitExceeded`). Permission errors, timeouts and connection failures do not trigger automatic retries.

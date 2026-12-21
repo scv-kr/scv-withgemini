@@ -1,12 +1,9 @@
 #!/usr/bin/env node
 import { started, useUpdate } from './update.js'
-import { InMemoryTaskStore } from '@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'
 import { attach, serve } from './service.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdirSync, lstatSync } from 'node:fs'
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { developer } from './mcp.js'
 import { gmail, login, setup } from './gmail.js'
 import { runCli, usage, setupGuide } from './cli.js'
 import { runInteractiveSetup } from './setup.js'
@@ -54,6 +51,11 @@ if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
 
 async function start() {
   ;(globalThis as Record<symbol, unknown>)[started] = true
+  const [{ developer }, { InMemoryTaskStore }, { StdioServerTransport }] = await Promise.all([
+    import('./mcp.js'),
+    import('@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'),
+    import('@modelcontextprotocol/sdk/server/stdio.js'),
+  ])
   const notify = gmail(dir)
   const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), await projectRoot(), notify)
   const store = new InMemoryTaskStore()

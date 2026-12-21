@@ -222,12 +222,14 @@ export async function syncClone(clone: string, signal?: AbortSignal) {
     await gitFetch(clone, signal)
     if ((await gitRun(clone, ['-c', 'core.fsmonitor=false', 'status', '--porcelain'], signal)).trim())
       return 'clone kept: local changes'
+    let revisions: string
     try {
-      await gitRun(clone, ['rev-parse', '--abbrev-ref', '@{u}'], signal)
+      revisions = await gitText(clone, ['rev-parse', 'HEAD', '@{u}'], signal)
     } catch {
       return 'clone kept: no upstream'
     }
-    const before = await gitText(clone, ['rev-parse', 'HEAD'], signal)
+    const [before, upstream] = revisions.split('\n')
+    if (before === upstream) return 'clone up to date ' + before.slice(0, 7)
     try {
       await gitRun(clone, [...FETCH_CONFIG, 'merge', '--ff-only', '--no-overwrite-ignore', '-q', '@{u}'], signal)
     } catch {
@@ -375,15 +377,16 @@ function clip(text: string) {
 async function* walkFiles(
   root: string,
   startPath: string,
+  mode: { glob: (path: string) => boolean; fixed: string } | { search: (directory: boolean) => void },
   signal?: AbortSignal,
   from = '',
-  onSkip?: (directory: boolean) => void,
 ): AsyncGenerator<string> {
+  const onSkip = 'search' in mode ? mode.search : undefined
   const base = await safePath(root, startPath)
   const stat = await lstat(base)
   if (stat.isFile()) {
     const file = relative(root, base)
-    if (file >= from) yield file
+    if (file >= from && (!('glob' in mode) || mode.glob(file))) yield file
     return
   }
   async function* visit(dir: string): AsyncGenerator<string> {
@@ -397,20 +400,30 @@ async function* walkFiles(
       .filter(e => !e.isSymbolicLink() && e.name !== 'node_modules' && !RESTRICTED_NAME.test(e.name))
       .map(e => e.name + (e.isDirectory() ? '/' : ''))
       .sort()
+    const prefix = relative(root, dir)
     for (let start = 0; start < entries.length; start += 64) {
       signal?.throwIfAborted()
       const batch = await Promise.all(entries.slice(start, start + 64).map(async name => {
         const directory = name.endsWith('/')
-        const full = join(dir, directory ? name.slice(0, -1) : name)
-        const path = relative(root, full)
+        const leaf = directory ? name.slice(0, -1) : name
+        const path = prefix ? join(prefix, leaf) : leaf
+        if (directory && 'glob' in mode && mode.fixed) {
+          const branch = path + '/'
+          if (!mode.fixed.startsWith(branch) && !branch.startsWith(mode.fixed)) return
+        }
         if (directory ? path + '/' < from && !from.startsWith(path + '/') : path < from)
           return
+        if (!directory) {
+          if ('search' in mode) return { file: path }
+          if (!mode.glob(path)) return
+        }
+        const full = join(dir, leaf)
         const stat = await statIfPresent(full).catch(error => {
           if (!onSkip || !unreadable(error)) throw error
           return undefined
         })
         if (!stat) onSkip?.(directory)
-        if (directory && stat?.isDirectory()) return { dir: full }
+        if (directory) return stat?.isDirectory() ? { dir: full } : undefined
         if (stat?.isFile() && stat.nlink === 1) return { file: path }
       }))
       for (const entry of batch) {
@@ -434,8 +447,7 @@ async function* searchBatches(files: AsyncIterable<string>) {
   if (batch.length) yield batch
 }
 
-function globToRegExp(pattern: string) {
-  const norm = pattern.replaceAll('\\', '/').replace(/^\.\//, '')
+function globToRegExp(norm: string) {
   let rx = '^'
   for (let i = 0; i < norm.length; i++) {
     const ch = norm[i]
@@ -472,19 +484,22 @@ export async function globFiles(
 ) {
   if (!Number.isFinite(maxResults) || maxResults < 1)
     throw Error('maxResults must be at least 1')
-  const re = globToRegExp(pattern)
+  const norm = pattern.replaceAll('\\', '/').replace(/^\.\//, '')
+  const re = globToRegExp(norm)
+  const fixed = subPath === '.' ? norm.split(/[*?]/, 1)[0] : ''
   const files: string[] = []
   let truncated = false
-  for await (const rel of walkFiles(root, subPath, signal, cursor)) {
-    if (cursor && rel <= cursor) continue
+  const glob = (rel: string) => {
+    if (cursor && rel <= cursor) return false
     const target = subPath === '.' ? rel : relative(subPath, rel).replaceAll('\\', '/')
-    if (re.test(rel) || re.test(target)) {
-      if (files.length >= maxResults) {
-        truncated = true
-        break
-      }
-      files.push(rel)
+    return re.test(rel) || (target !== rel && re.test(target))
+  }
+  for await (const rel of walkFiles(root, subPath, { glob, fixed }, signal, cursor)) {
+    if (files.length >= maxResults) {
+      truncated = true
+      break
     }
+    files.push(rel)
   }
   return { files, truncated, ...(truncated && { next_cursor: files.at(-1) }) }
 }
@@ -614,8 +629,19 @@ async function scanText(
         break
       }
       append(text.slice(pos, end > pos && text[end - 1] === '\r' ? end - 1 : end))
+      const missed = found === undefined
       finishLine()
       pos = end + 1
+      if (missed && !regex && !context && query && !more) {
+        const nextHit = text.indexOf(query, pos)
+        const stop = nextHit < 0 ? text.length : nextHit
+        while (pos < stop) {
+          const newline = text.indexOf('\n', pos)
+          if (newline < 0 || newline >= stop) break
+          lineNumber++
+          pos = newline + 1
+        }
+      }
     }
   }
 
@@ -673,17 +699,18 @@ export async function searchFiles(
     skipped_directories: 0,
     skipped_regex_lines: 0,
   }
-  const files = walkFiles(root, subPath, signal, cursor?.path, directory => {
+  const search = (directory: boolean) => {
     if (directory) stats.skipped_directories++
     else stats.skipped_unreadable++
-  })
+  }
+  const files = walkFiles(root, subPath, { search }, signal, cursor?.path)
   for await (const batch of searchBatches(files)) {
     signal?.throwIfAborted()
     const buffers = await Promise.all(batch.map(async rel => {
       const full = join(root, rel)
       try {
         const stat = await lstat(full)
-        if (!stat.isFile() || stat.nlink !== 1) return
+        if (!stat.isFile() || stat.nlink !== 1) return false
         return stat.size > 1048576 ? null : await readFile(full)
       } catch (error) {
         if (!unreadable(error)) throw error
@@ -692,6 +719,7 @@ export async function searchFiles(
     for (const [index, buf] of buffers.entries()) {
       signal?.throwIfAborted()
       const path = batch[index]
+      if (buf === false) continue
       if (buf === undefined) {
         stats.skipped_unreadable++
         continue
