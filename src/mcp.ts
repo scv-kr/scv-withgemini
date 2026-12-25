@@ -88,7 +88,7 @@ export function developer(tasks: Tasks, store = new InMemoryTaskStore()) {
   tool(
     server,
     'task_create',
-    'Assign a review or edit in the current project to Gemini. Supply instructions or instructions_file. Use compact=true for a receipt.',
+    'Queue a background review or edit for Gemini and return immediately (continue other work instead of blocking). Supply instructions or instructions_file. Use compact=true for a receipt.',
     {
       assistant: who,
       kind: z.enum(['review', 'edit']),
@@ -294,7 +294,7 @@ export function developer(tasks: Tasks, store = new InMemoryTaskStore()) {
     'task_wait',
     {
       description:
-        'Wait for a terminal state. Direct calls default to 10s and cap longer waits at 30s. MCP Tasks default to 300s (max 600s). Use tasks/get and tasks/result for the handle.',
+        'Short completion check (prefer task_get or a background subagent instead of blocking the main thread). Direct calls default to 10s (max 30s). MCP Tasks default to 300s (max 600s). Use tasks/get and tasks/result for the handle.',
       inputSchema: { task_id: str, timeout_secs: count.max(600).optional() },
       execution: { taskSupport: 'optional' },
     },
