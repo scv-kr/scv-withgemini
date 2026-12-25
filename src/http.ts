@@ -29,6 +29,7 @@ export type AppOptions = {
   allowShell?: boolean
   allowChecks?: boolean
   lockRegistration?: boolean
+  branding?: boolean
   onAudit?: (line: string) => void
 }
 export function publicOrigin(raw: string) {
@@ -309,5 +310,48 @@ export function application(
     },
   )
   app.all('/mcp', (_req, res) => res.set('Allow', 'POST').sendStatus(405))
+  if (opts.branding) {
+    const page = (title: string, body: string) =>
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} - scv-withgemini</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#222}a{color:#0b57d0}nav{margin-top:1.5rem;padding-top:1rem;border-top:1px solid #ddd}</style></head><body>${body}<nav><a href="/">Home</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></nav></body></html>`
+    app.get('/', (_req, res) => {
+      res.type('html').send(
+        page(
+          'Home',
+          `<h1>scv-withgemini</h1>
+<p>scv-withgemini is a self-hosted, single-user developer tool that connects a local MCP client with Gemini. Optional Gmail integration uses the <code>gmail.send</code> scope solely to send a fixed notification email to the owner's configured address when a local task is queued.</p>
+<p>scv-withgemini는 로컬 MCP 클라이언트와 Gemini를 연결하는 1인용 셀프호스팅 개발 도구입니다. 선택 사항인 Gmail 연동은 작업 대기 시 소유자가 지정한 주소로 고정 알림 메일을 보내는 용도로만 <code>gmail.send</code> 권한을 사용합니다.</p>`,
+        ),
+      )
+    })
+    app.get('/privacy', (_req, res) => {
+      res.type('html').send(
+        page(
+          'Privacy Policy',
+          `<h1>Privacy Policy</h1>
+<p><strong>Data Accessed:</strong> This application requests only the <code>https://www.googleapis.com/auth/gmail.send</code> OAuth scope. It does not read, list, search, or modify existing emails.</p>
+<p><strong>Data Usage:</strong> The Gmail API is used strictly to send a fixed plain-text notification email ("SCV Gemini wake") to the recipient address configured by the user. No task contents, source code, or file paths are included in the email.</p>
+<p><strong>Storage &amp; Sharing:</strong> OAuth credentials and refresh tokens are stored exclusively on the user's own local machine (<code>~/.scv-withgemini/gmail.json</code>, mode 0600). No Google user data is collected by, transmitted to, or shared with any third party.</p>
+<p><strong>Limited Use:</strong> This application's use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+<p><strong>Data Deletion:</strong> Delete <code>~/.scv-withgemini/gmail.json</code> on your machine and revoke access anytime at <a href="https://myaccount.google.com/permissions">Google Account Permissions</a>.</p>
+<hr>
+<h2>개인정보처리방침</h2>
+<p>본 애플리케이션은 <code>gmail.send</code> 권한만 요청하며 기존 이메일을 열람하거나 수정하지 않습니다. 사용자가 지정한 수신 주소로 고정된 알림 메일을 발송하는 용도로만 사용하며, OAuth 토큰은 사용자의 로컬 기기(<code>~/.scv-withgemini/gmail.json</code>)에만 저장되고 제3자에게 공유되지 않습니다. 로컬 파일 삭제 및 Google 계정 권한 해제로 언제든 연결을 종료할 수 있습니다.</p>`,
+        ),
+      )
+    })
+    app.get('/terms', (_req, res) => {
+      res.type('html').send(
+        page(
+          'Terms of Service',
+          `<h1>Terms of Service</h1>
+<p>scv-withgemini is an open-source, self-hosted software tool intended for personal developer workflows. It is provided "as is", without warranty of any kind.</p>
+<p>Users are responsible for securing their own local machine, Google Cloud OAuth credentials, and tunnel endpoints. By authorizing Gmail access, you instruct your local instance to send wake notification emails to your configured address.</p>
+<hr>
+<h2>서비스 약관</h2>
+<p>scv-withgemini는 개인 개발 워크플로를 위한 오픈소스 셀프호스팅 도구이며, 어떠한 보증 없이 있는 그대로("as is") 제공됩니다. 로컬 환경, Google OAuth 인증 정보 및 터널 엔드포인트의 보안 관리는 사용자 본인의 책임입니다.</p>`,
+        ),
+      )
+    })
+  }
   return app
 }

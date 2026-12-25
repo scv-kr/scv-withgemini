@@ -66,7 +66,7 @@ gcloud를 설치하거나 웹 콘솔에서 직접 설정하세요.
 
 Google does not provide a CLI to configure the OAuth consent screen or download Desktop OAuth client JSON. Complete these two one-time steps in the browser:
 
-1. OAuth consent screen (add sender as a test user if in Testing mode):
+1. OAuth consent screen (add sender as a test user if in Testing mode; publish to Production to avoid 7-day refresh token expiry — with GEMINI_PUBLIC_ORIGIN set, /, /privacy, and /terms are served automatically):
    https://console.cloud.google.com/auth/overview${q}
 2. Create a Desktop app OAuth client and click Download JSON:
    https://console.cloud.google.com/auth/clients${q}

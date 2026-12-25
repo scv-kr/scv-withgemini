@@ -15,7 +15,7 @@ import { application, nonce, publicOrigin } from './http.js'
 import { gmail } from './gmail.js'
 import { version } from './mcp.js'
 import { Tasks, toolRevision } from './tasks.js'
-import { quickTunnel } from './tunnel.js'
+import { brandingEnabled, quickTunnel } from './tunnel.js'
 
 const enabled = (name: string) =>
   ['1', 'true'].includes(process.env[name] ?? '')
@@ -210,6 +210,7 @@ export async function serve(dir: string) {
       fixed ? join(dir, 'oauth.json') : undefined,
       {
         ...permissions,
+        branding: brandingEnabled(dir),
         signal: controller.signal,
         onAudit: announce,
       },

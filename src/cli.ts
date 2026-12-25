@@ -183,6 +183,7 @@ export const usage = `scv-withgemini 사용법
   scv-withgemini setup            연결 안내
   scv-withgemini --help           명령 목록 (-h, help)
   scv-withgemini gmail-setup [PROJECT_ID]
+  scv-withgemini tunnel-setup HOSTNAME [TUNNEL_NAME]
   scv-withgemini gmail-login CLIENT_JSON RECIPIENT
   scv-withgemini gmail-status
   scv-withgemini project move --from /previous/project

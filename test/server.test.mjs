@@ -241,6 +241,35 @@ test('HTTP OAuth PKCE and authenticated JSON MCP', async (t) => {
   const names = (await call.json()).result.tools.map((t) => t.name)
   assert.ok(names.includes('get_assignment') && !names.includes('task_create'))
 })
+
+test('HTTP server serves public branding pages at /, /privacy, and /terms only when enabled', async (t) => {
+  const disabledApp = application('https://fixed.example.com', 'k', new Tasks(':memory:'))
+  const disabledServer = disabledApp.listen(0, '127.0.0.1')
+  await once(disabledServer, 'listening')
+  t.after(() => disabledServer.close())
+  const disabledBase = 'http://127.0.0.1:' + disabledServer.address().port
+  assert.equal((await fetch(disabledBase + '/privacy')).status, 404)
+
+  const app = application('https://fixed.example.com', 'k', new Tasks(':memory:'), undefined, { branding: true })
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port
+  const home = await fetch(base + '/')
+  assert.equal(home.status, 200)
+  assert.match(home.headers.get('content-type') ?? '', /text\/html/)
+  const homeBody = await home.text()
+  assert.match(homeBody, /href="\/privacy"/)
+  assert.match(homeBody, /href="\/terms"/)
+
+  const privacy = await fetch(base + '/privacy')
+  assert.equal(privacy.status, 200)
+  assert.match(await privacy.text(), /gmail\.send/)
+
+  const terms = await fetch(base + '/terms')
+  assert.equal(terms.status, 200)
+  assert.match(await terms.text(), /Terms of Service/)
+})
 test(
   'fixed public origin skips cloudflared and persists OAuth state across restarts',
   { timeout: 8000 },

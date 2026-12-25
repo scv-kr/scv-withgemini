@@ -8,6 +8,7 @@ import { mkdirSync, lstatSync } from 'node:fs'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { developer } from './mcp.js'
 import { gmail, login, setup } from './gmail.js'
+import { setupTunnel } from './tunnel.js'
 import { runCli, usage, setupGuide } from './cli.js'
 import { projectRoot } from './workspace.js'
 import { retryBusy, Tasks } from './tasks.js'
@@ -29,7 +30,24 @@ if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
   else {
     try {
       if (command === 'gmail-setup' && args.length <= 2) console.log(setup(path))
-      else if (command === 'gmail-login' && path && to && args.length === 3) {
+      else if (command === 'tunnel-setup' && args.length >= 2) {
+        const rest = args.slice(1)
+        const branding = rest.includes('--branding')
+          ? true
+          : rest.includes('--no-branding')
+            ? false
+            : undefined
+        const positional = rest.filter(
+          (a) => a !== '--branding' && a !== '--no-branding',
+        )
+        if (positional.length < 1 || positional.length > 2)
+          throw Error(
+            'Usage: scv-withgemini tunnel-setup HOSTNAME [TUNNEL_NAME] [--branding|--no-branding]',
+          )
+        console.log(
+          await setupTunnel(dir, positional[0], positional[1], { branding }),
+        )
+      } else if (command === 'gmail-login' && path && to && args.length === 3) {
         await login(dir, path, to)
         console.error('Gmail configured. Restart the agy MCP process. No email sent.')
       } else if (command === 'gmail-status') {

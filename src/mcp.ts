@@ -273,7 +273,7 @@ export function developer(tasks: Tasks, store = new InMemoryTaskStore()) {
         }
         if (waiting.size) {
           try {
-            await delay(250, undefined, { ref: false, signal })
+            await delay(50, undefined, { ref: false, signal })
           } catch (error) {
             if (!signal.aborted) throw error
           }
@@ -440,21 +440,50 @@ export function remote(
   )
   claimed(
     'read_files',
-    'Read UTF-8 files. Optional start_line and end_line are 1-based and inclusive.',
+    'Read UTF-8 files in parallel. Pass paths (with optional shared start_line/end_line) or ranges ([{path, start_line?, end_line?}]) to fetch distinct line slices in one call. Lines are 1-based and inclusive.',
     {
-      paths: z.array(str).min(1).max(50),
+      paths: z.array(str).min(1).max(50).optional(),
       start_line: count.min(1).optional(),
       end_line: count.min(1).optional(),
+      ranges: z
+        .array(
+          z.strictObject({
+            path: str,
+            start_line: count.min(1).optional(),
+            end_line: count.min(1).optional(),
+          }),
+        )
+        .min(1)
+        .max(50)
+        .optional(),
     },
     async (t, a, signal) => {
-      const files = []
-      for (const path of a.paths) {
-        signal.throwIfAborted()
-        const content = a.start_line || a.end_line
-          ? await readRange(t.workspace, path, a.start_line ?? 1, a.end_line, signal)
-          : await read(t.workspace, path)
-        files.push({ path, content })
-      }
+      const requests = [
+        ...(a.paths ?? []).map((path) => ({
+          path,
+          start_line: a.start_line,
+          end_line: a.end_line,
+        })),
+        ...(a.ranges ?? []),
+      ]
+      if (!requests.length) throw Error('Provide paths or ranges')
+      if (requests.length > 50) throw Error('At most 50 file reads per call')
+      const files = await Promise.all(
+        requests.map(async (item) => {
+          signal.throwIfAborted()
+          const content =
+            item.start_line || item.end_line
+              ? await readRange(
+                  t.workspace,
+                  item.path,
+                  item.start_line ?? 1,
+                  item.end_line,
+                  signal,
+                )
+              : await read(t.workspace, item.path)
+          return { path: item.path, content }
+        }),
+      )
       return { files }
     },
   )

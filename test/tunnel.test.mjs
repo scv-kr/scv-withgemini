@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
@@ -51,4 +53,61 @@ exec /bin/sleep 3
   controller.abort()
   await new Promise(resolve => setTimeout(resolve, 900))
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
+test('tunnel-setup creates named tunnel, routes DNS, writes config, and prints branding URLs', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tunnel-setup-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const cfDir = join(dir, '.cloudflared')
+  mkdirSync(cfDir)
+  writeFileSync(join(cfDir, 'cert.pem'), 'dummy-cert')
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  const log = join(dir, 'cf.log')
+  writeFileSync(
+    join(bin, 'cloudflared'),
+    `#!/bin/sh
+echo "$*" >> "${log}"
+if [ "$1" = "tunnel" ] && [ "$2" = "list" ]; then
+  echo '[]'
+elif [ "$1" = "tunnel" ] && [ "$2" = "create" ]; then
+  echo "Created tunnel $3 with id 11111111-2222-3333-4444-555555555555"
+fi
+`,
+    { mode: 0o700 },
+  )
+  const cli = spawnSync(
+    process.execPath,
+    [join(process.cwd(), 'dist/index.js'), 'tunnel-setup', 'gemini.example.com', '--branding'],
+    { cwd: dir, env: { HOME: dir, PATH: bin }, encoding: 'utf8', timeout: 5000 },
+  )
+  assert.equal(cli.status, 0, cli.stderr)
+  assert.match(cli.stdout, /GEMINI_PUBLIC_ORIGIN=https:\/\/gemini\.example\.com/)
+  assert.match(cli.stdout, /https:\/\/gemini\.example\.com\/privacy/)
+  assert.match(cli.stdout, /https:\/\/gemini\.example\.com\/terms/)
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(dir, '.scv-withgemini/branding.json'), 'utf8')),
+    { enabled: true },
+  )
+  const calls = readFileSync(log, 'utf8').trim().split('\n')
+  assert.deepEqual(calls, [
+    'tunnel list -o json',
+    'tunnel create scv-withgemini',
+    'tunnel route dns scv-withgemini gemini.example.com',
+  ])
+  const noBranding = spawnSync(
+    process.execPath,
+    [join(process.cwd(), 'dist/index.js'), 'tunnel-setup', 'gemini.example.com', '--no-branding'],
+    { cwd: dir, env: { HOME: dir, PATH: bin }, encoding: 'utf8', timeout: 5000 },
+  )
+  assert.equal(noBranding.status, 0, noBranding.stderr)
+  assert.doesNotMatch(noBranding.stdout, /\/privacy/)
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(dir, '.scv-withgemini/branding.json'), 'utf8')),
+    { enabled: false },
+  )
+  const yaml = readFileSync(join(cfDir, 'scv-withgemini.yml'), 'utf8')
+  assert.match(yaml, /tunnel: 11111111-2222-3333-4444-555555555555/)
+  assert.match(yaml, /hostname: gemini\.example\.com/)
+  assert.match(yaml, /service: http:\/\/127\.0\.0\.1:18787/)
 })

@@ -2,7 +2,9 @@
 
 **한국어** · [English](README.en.md)
 
-로컬 MCP 클라이언트와 Gemini Agent를 연결하는 TypeScript 서버입니다. 로컬은 stdio, Gemini는 OAuth PKCE와 Streamable HTTP를 사용합니다. 선택 사항인 Gmail 알림에는 고정된 제목과 안내문만 들어갑니다.
+로컬 MCP 클라이언트와 Gemini Agent를 연결하는 TypeScript 서버입니다. 웹 파싱·쿠키 추출·비공식 폴링 없이 Google이 공식 제공하는 맞춤 MCP 커넥터(OAuth PKCE + Streamable HTTP)와 공식 Gmail API(`gmail.send`)만 사용하므로, 비공식 자동화로 인한 약관 위반 소지가 없습니다. 선택 사항인 Gmail 알림에는 고정된 제목과 안내문만 들어갑니다.
+
+터미널 환경에 `gcloud`와 `cloudflared`가 설치되어 있고, Cloudflare에 고정 터널로 사용할 도메인이 1개 등록된 상태에서 사용하는 것을 권장합니다.
 
 ## npx로 실행
 
@@ -34,31 +36,48 @@ agy mcp add scv-withgemini npx --allow-git=all -y github:scv-kr/scv-withgemini
 
 같은 사용자의 클라이언트는 HTTP 서버와 터널 하나를 공유합니다. 버전, 도구 리비전, 포트, 공개 주소, Gmail 수신 대상과 권한 설정이 일치해야 합니다. 수신 대상을 변경하거나 Gmail을 켜거나 끄면 모든 로컬 MCP 클라이언트를 종료한 뒤 재시작하세요. 마지막 연결이 종료되면 서버와 터널이 멈추고 `connection.json`과 `service.sock`이 삭제됩니다. 단발성 CLI 명령은 서버를 유지하지 않습니다.
 
-## Gemini 연결
+## Gemini 및 Gmail 연결 (권장 순서)
 
-1. Quick Tunnel을 쓰려면 `cloudflared`를 설치합니다. 고정 주소를 쓰려면 HTTPS 요청을 `http://127.0.0.1:18787`로 전달하고 서버 환경에 `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com`을 지정합니다. 주소에는 경로를 넣지 않습니다. `GEMINI_LOCAL_PORT`를 바꾸면 전달 포트도 맞춥니다.
-2. 로컬 클라이언트를 시작하고 `~/.scv-withgemini/connection.json`에서 `/mcp`로 끝나는 전체 URL을 확인합니다. Gemini의 맞춤 커넥터에 이 URL을 등록합니다. 승인 페이지와 콜백 호스트를 확인한 뒤 `approvalKey`를 입력합니다. 키를 채팅이나 메일에 공유하지 마세요.
-3. Gemini에 `gemini-workspace`의 `get_assignment` 호출을 요청합니다. 대기 작업이 없으면 `{"task":null}`이 반환됩니다. Gmail 없이도 이 방식으로 작업을 받을 수 있습니다.
-4. Quick Tunnel은 서비스가 재시작될 때 새 주소로 다시 연결합니다. 고정 주소는 OAuth 상태를 `oauth.json`에 보관합니다. 연결 후 `GEMINI_LOCK_REGISTRATION=1`을 설정하고 재시작하면 추가 등록을 차단합니다. 새로 연결할 때는 잠금을 풀고 재시작합니다.
+아래 명령의 `scv-withgemini`는 설치한 실행 파일이나 위의 `npx` 명령으로 바꿔 쓸 수 있습니다.
 
-### Gmail 알림 선택 설정
+### 1. 고정 터널 및 OAuth 브랜딩 페이지 설정
 
-Gemini에서 Gmail 커넥터도 연결합니다. 아래 명령의 `scv-withgemini`는 설치한 실행 파일이나 위의 npx 명령으로 바꿔 쓸 수 있습니다. `gmail-setup`은 로그인된 gcloud의 활성 프로젝트를 변경하고 Gmail API를 켭니다. [Google Cloud 콘솔](https://console.cloud.google.com/apis/library/gmail.googleapis.com)에서 직접 켜도 됩니다.
+`cloudflared` 로그인 후 `tunnel-setup`을 실행해 Named Tunnel·DNS·설정 파일을 한 번에 생성합니다. 테스트 모드 OAuth 토큰은 7일 후 만료되므로, 장기 사용 시 `tunnel-setup`의 안내(`Y/n`)에서 `Y`를 선택해 해당 도메인에 홈페이지(`/`), 개인정보처리방침(`/privacy`), 서비스 약관(`/terms`) 페이지를 자동 생성하는 것을 권장합니다.
+
+```sh
+cloudflared tunnel login
+scv-withgemini tunnel-setup gemini.example.com
+```
+
+출력을 확인하고 터널을 실행한 뒤, MCP 서버 환경에 `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com`을 지정합니다(경로 제외, `GEMINI_LOCAL_PORT`를 바꾸면 전달 포트도 맞춤).
+
+### 2. Gmail API 및 OAuth 설정
+
+`gmail-setup`으로 Gmail API를 켭니다([Google Cloud 콘솔](https://console.cloud.google.com/apis/library/gmail.googleapis.com)에서 직접 켜도 됩니다).
 
 ```sh
 scv-withgemini gmail-setup PROJECT_ID
 ```
 
-[OAuth 동의 화면](https://console.cloud.google.com/auth/overview)을 설정하고 테스트 모드라면 발신 계정을 테스트 사용자로 추가합니다. [데스크톱 앱 클라이언트](https://console.cloud.google.com/auth/clients) JSON은 저장소 밖에 보관합니다.
+1. [OAuth 동의 화면](https://console.cloud.google.com/auth/overview)에 1단계에서 출력된 `https://gemini.example.com/`, `/privacy`, `/terms` 링크를 등록하고 **프로덕션으로 게시**합니다. (외부 앱이 테스트 모드이면 `refresh_token` 유효기간이 7일로 제한되어 만료 시 `gmail-login`을 다시 실행해야 하며, 클라이언트 JSON 파일을 지웠다면 다시 다운로드해야 합니다.)
+2. [데스크톱 앱 클라이언트](https://console.cloud.google.com/auth/clients) JSON을 다운로드해 저장소 밖에 보관한 뒤 로그인합니다.
 
 ```sh
 scv-withgemini gmail-login /absolute/path/to/client.json receiver@example.com
 scv-withgemini gmail-status
 ```
 
-같은 머신에서 5분 안에 출력 URL을 열고 발신 계정으로 승인합니다. 로그인은 테스트 메일을 보내지 않습니다. 클라이언트를 재시작한 뒤 Gemini에 다음 지침을 전달합니다. 발신 주소는 실제 계정으로 바꿉니다.
+같은 머신에서 5분 안에 출력 URL을 열고 발신 계정으로 승인합니다. 로그인은 테스트 메일을 보내지 않습니다.
+
+### 3. Gemini 맞춤 커넥터 및 Gmail 커넥터 연결
+
+1. 로컬 MCP 클라이언트를 재시작하고 `~/.scv-withgemini/connection.json`에서 `/mcp`로 끝나는 전체 URL(`https://gemini.example.com/mcp`)과 `approvalKey`를 확인해 Gemini 맞춤 커넥터에 등록합니다. 키를 채팅이나 메일에 공유하지 마세요.
+2. Gemini에서 Gmail 커넥터를 연결하고 다음 지침을 전달합니다(발신 주소는 실제 계정으로 변경).
 
 > `from:sender@example.com subject:"SCV Gemini wake"` 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 `get_assignment`를 호출하세요. 작업 지시와 규칙을 확인하고 진행 상황은 `post_message`, 결과는 `submit_result`로 전달하세요. 알림이 묶일 수 있으므로 제출 후 다시 작업을 확인하세요.
+
+3. Gemini에 `gemini-workspace`의 `get_assignment` 호출을 요청해 연결을 확인합니다(대기 작업이 없으면 `{"task":null}` 반환).
+4. 고정 주소는 OAuth 상태를 `oauth.json`에 보관합니다. 연결 후 `GEMINI_LOCK_REGISTRATION=1`을 설정하고 재시작하면 추가 등록을 차단합니다. (고정 도메인 없이 Quick Tunnel을 쓰려면 `GEMINI_PUBLIC_ORIGIN` 없이 `cloudflared`만 설치해 실행할 수 있으나, 재시작마다 주소가 바뀝니다.)
 
 ## 업데이트
 
