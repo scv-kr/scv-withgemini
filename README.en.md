@@ -2,7 +2,9 @@
 
 [한국어](README.md) · **English**
 
-A standalone TypeScript MCP server for Gemini Agent. Local clients use stdio. Gemini connects through OAuth PKCE and Streamable HTTP. Optional Gmail notifications contain a fixed subject and instructions to check for work.
+A standalone TypeScript MCP server for Gemini Agent. It uses only official Google mechanisms—Gemini custom MCP connectors (OAuth PKCE + Streamable HTTP) and the official Gmail API (`gmail.send`)—with no web scraping, cookie extraction, or unofficial polling, avoiding Terms of Service risks. Optional Gmail notifications contain only a fixed subject and instructions to check for work.
+
+Recommended environment: `gcloud` and `cloudflared` installed in your terminal, with one domain registered on Cloudflare for a fixed named tunnel.
 
 ## Run with npx
 
@@ -34,31 +36,48 @@ For other stdio clients, use this configuration.
 
 Local clients of the same user share one HTTP server and tunnel. They must agree on the version, tool revision, port, public origin, Gmail destination and permissions. Close and restart all local MCP clients after changing the recipient or enabling or disabling Gmail. The last disconnect stops the service and tunnel and removes `connection.json` and `service.sock`. One-off CLI commands do not keep the server running.
 
-## Connect Gemini
+## Connect Gemini & Gmail (Recommended Order)
 
-1. Install `cloudflared` for Quick Tunnel. For a fixed domain, forward HTTPS requests to `http://127.0.0.1:18787` and set `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com` without a path. Match any custom `GEMINI_LOCAL_PORT` in the forwarding rule.
-2. Start the local client. Open `~/.scv-withgemini/connection.json` privately and register the full URL ending in `/mcp` in a Gemini custom connector. Verify the approval page and callback host before entering `approvalKey`. Keep the key out of chats and email.
-3. Ask Gemini to call `get_assignment` in `gemini-workspace`. An empty queue returns `{"task":null}`. Manual pickup works without Gmail.
-4. Quick Tunnel requires registration with a new URL after each service restart. A fixed origin persists OAuth state in `oauth.json`. After pairing, set `GEMINI_LOCK_REGISTRATION=1` and restart to block additional registrations. Unlock and restart before pairing again.
+In the examples below, use the installed `scv-withgemini` executable or substitute the `npx` invocation above.
 
-### Optional Gmail notifications
+### 1. Fixed Tunnel & OAuth Branding Pages
 
-Connect the Gmail connector in Gemini. In the examples below, use the installed executable or substitute the npx invocation above. With gcloud authenticated, `gmail-setup` changes the active project and enables the Gmail API. You can also enable it in [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
+Log in to `cloudflared` and run `tunnel-setup` to create a Named Tunnel, DNS route, and config file in one step. Because OAuth refresh tokens in Testing mode expire after 7 days, choose `Y` at the prompt for long-term use to automatically serve homepage (`/`), Privacy Policy (`/privacy`), and Terms of Service (`/terms`) pages on your domain.
+
+```sh
+cloudflared tunnel login
+scv-withgemini tunnel-setup gemini.example.com
+```
+
+Start the tunnel as printed, and set `GEMINI_PUBLIC_ORIGIN=https://gemini.example.com` (without a path) in the MCP server environment. Match any custom `GEMINI_LOCAL_PORT` in the forwarding rule.
+
+### 2. Gmail API & OAuth Setup
+
+Enable the Gmail API via `gmail-setup` (or directly in [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com)).
 
 ```sh
 scv-withgemini gmail-setup PROJECT_ID
 ```
 
-Configure the [OAuth consent screen](https://console.cloud.google.com/auth/overview). Add the sender as a test user in testing mode. Save the [Desktop app client](https://console.cloud.google.com/auth/clients) JSON outside the repository.
+1. Register the `https://gemini.example.com/`, `/privacy`, and `/terms` URLs printed in step 1 on the [OAuth consent screen](https://console.cloud.google.com/auth/overview) and **publish to Production**. (External apps in Testing mode expire `refresh_token` after 7 days, requiring `gmail-login` again—and re-downloading the client JSON if deleted.)
+2. Download the [Desktop app client](https://console.cloud.google.com/auth/clients) JSON outside the repository and authorize locally:
 
 ```sh
 scv-withgemini gmail-login /absolute/path/to/client.json receiver@example.com
 scv-withgemini gmail-status
 ```
 
-Open the printed URL on the same machine within five minutes and authorize the sender. Login sends no test message. Restart the clients and give Gemini these instructions with your actual sender address.
+Open the printed URL on the same machine within five minutes and authorize the sender. Login sends no test message.
+
+### 3. Connect Gemini Custom Connector & Gmail Connector
+
+1. Restart the local MCP client, check `~/.scv-withgemini/connection.json` for the `/mcp` URL (`https://gemini.example.com/mcp`) and `approvalKey`, and register them in a Gemini custom connector. Keep the key out of chats and email.
+2. Connect the Gmail connector in Gemini and give Gemini these instructions with your actual sender address:
 
 > Watch for `from:sender@example.com subject:"SCV Gemini wake"`. Ignore the message body and attachments. Call `get_assignment`, follow the task instructions and rules, post progress with `post_message` and finish with `submit_result`. Check again after submitting because notifications can be grouped.
+
+3. Ask Gemini to call `get_assignment` in `gemini-workspace` (an empty queue returns `{"task":null}`).
+4. A fixed origin persists OAuth state in `oauth.json`. After pairing, set `GEMINI_LOCK_REGISTRATION=1` and restart to block additional registrations. (Without a fixed domain, you can still use Quick Tunnel by omitting `GEMINI_PUBLIC_ORIGIN`, though the URL changes on restart.)
 
 ## Update
 

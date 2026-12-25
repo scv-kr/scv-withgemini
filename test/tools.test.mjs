@@ -787,6 +787,21 @@ test('read_files returns inclusive UTF-8 line ranges from a large file', async t
   assert.equal(page.files[0].content, '한글\r\n끝')
   await assert.rejects(agent.call('read_files', {...args, end_line: 5}), /end_line/)
   await assert.rejects(agent.call('read_files', {...args, paths: ['.env']}), /Restricted/)
+
+  writeFileSync(join(dir, 'a.txt'), 'a1\na2\na3\n')
+  writeFileSync(join(dir, 'b.txt'), 'b1\nb2\nb3\n')
+  const multi = await agent.call('read_files', {
+    task_id,
+    ranges: [
+      { path: 'a.txt', start_line: 1, end_line: 2 },
+      { path: 'b.txt', start_line: 2, end_line: 3 },
+    ],
+  })
+  assert.deepEqual(multi.files, [
+    { path: 'a.txt', content: 'a1\na2\n' },
+    { path: 'b.txt', content: 'b2\nb3\n' },
+  ])
+  await assert.rejects(agent.call('read_files', { task_id }), /Provide paths or ranges/)
 })
 
 test('large diff pages reconstruct Git output and detect changes between pages', async t => {

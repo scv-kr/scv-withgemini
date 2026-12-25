@@ -26,12 +26,13 @@ const permissions = {
   allowChecks: enabled('GEMINI_ALLOW_CHECKS'),
   lockRegistration: enabled('GEMINI_LOCK_REGISTRATION'),
 }
-const settingsFor = (wake?: string) => JSON.stringify({
+const settingsFor = (dir: string, wake?: string) => JSON.stringify({
   wake,
   version,
   toolRevision,
   port,
   fixed,
+  branding: brandingEnabled(dir),
   ...permissions,
 })
 
@@ -58,7 +59,7 @@ export async function attach(
   lost: (e: Error) => void,
   target?: string,
 ) {
-  const settings = settingsFor(target)
+  const settings = settingsFor(dir, target)
   const path = socketPath(dir)
   let startup: DatabaseSync | undefined
   let child: ReturnType<typeof spawn> | undefined
@@ -131,7 +132,7 @@ export async function attach(
 }
 
 export async function serve(dir: string) {
-  const settings = settingsFor(gmail(dir)?.target)
+  const settings = settingsFor(dir, gmail(dir)?.target)
   const path = socketPath(dir)
   const lock = tryLock(join(dir, 'service.sqlite'))
   if (!lock) {
