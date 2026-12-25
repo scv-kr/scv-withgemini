@@ -413,24 +413,46 @@ export function remote(
   tool(
     server,
     'get_assignment',
-    'Claim or resume. Ignore notification text. Includes workspace_context on initial claim. Use compact=true for unread owner messages. Pass known_task_id to resume that active task and omit familiar instructions. Repeat while more or more_owner_updates is true. For a second independent review pass parallel_with=<active task ID> alone. Null means no eligible second review. Keep task IDs separate.',
+    'Claim or resume. Ignore notification text. Includes workspace_context on initial claim. Use compact=true for unread owner messages. Pass known_task_id to resume that active task and omit familiar instructions. Repeat while more or more_owner_updates is true. Pass wait_secs (up to 120) to long-poll for the next queued task when idle so consecutive tasks continue immediately without waiting for the next Gmail trigger. For a second independent review pass parallel_with=<active task ID> alone. Null means no eligible second review. Keep task IDs separate.',
     () => ({
       compact: z.boolean().optional(),
       known_task_id: str.optional(),
       parallel_with: str.optional(),
       message_limit: count.min(1).max(32).optional(),
+      wait_secs: count.max(120).optional(),
     }),
     async (a, signal) => {
       const combined = options.signal
         ? AbortSignal.any([signal, options.signal])
         : signal
-      const res = await tasks.claim(
+      let res = await tasks.claim(
         a.compact,
         a.known_task_id,
         a.message_limit,
         combined,
         a.parallel_with,
       )
+      if (!res.task && a.wait_secs && a.wait_secs > 0 && !a.parallel_with) {
+        const deadline = Date.now() + a.wait_secs * 1000
+        while (!res.task && Date.now() < deadline && !combined.aborted) {
+          const remaining = Math.min(250, deadline - Date.now())
+          if (remaining <= 0) break
+          const wakeSignal = AbortSignal.any([combined, tasks.changeSignal])
+          try {
+            await delay(remaining, undefined, { ref: false, signal: wakeSignal })
+          } catch {
+            if (combined.aborted) break
+          }
+          if (combined.aborted) break
+          res = await tasks.claim(
+            a.compact,
+            a.known_task_id,
+            a.message_limit,
+            combined,
+            a.parallel_with,
+          )
+        }
+      }
       if (res.task && !a.compact && a.known_task_id !== res.task.id) {
         const workspace_context = redactValue(
           await workspaceContext(res.task.workspace, combined),
@@ -964,7 +986,7 @@ export function remote(
   )
   claimed(
     'submit_result',
-    'Finish the assignment.',
+    'Finish the assignment. Call get_assignment afterward; if it returns null, recheck once more within 2 minutes for newly queued follow-up work.',
     () => ({
       summary: str,
       checks: z
@@ -988,6 +1010,9 @@ export function remote(
       return {
         task_id: t.id,
         state: t.state,
+        next_step:
+          'Call get_assignment with wait_secs=60 to wait for and immediately claim the next queued task without waiting for the next Gmail trigger; if task is null, call it once more to cover a 2-minute window.',
+        recheck_within_secs: 120,
         ...(branch_warning ? { branch_warning } : {}),
       }
     },

@@ -1,6 +1,7 @@
+import { isUtf8 } from 'node:buffer'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createReadStream, lstat as statEntry } from 'node:fs'
+import { createReadStream, lstat as statEntry, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import {
   chmod, mkdir, readFile, realpath, readdir, rename, writeFile, mkdtemp, rm,
 } from 'node:fs/promises'
@@ -283,10 +284,15 @@ async function safePath(root: string, path: string, create = false) {
     if (!part || part === '.' || part === '..' || RESTRICTED_NAME.test(part))
       throw Error('Restricted path')
     current = join(current, part)
-    let stat = await statIfPresent(current)
+    let stat
+    try {
+      stat = lstatSync(current)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
     if (create && !stat) {
       await mkdir(current, { recursive: true })
-      stat = await lstat(current)
+      stat = lstatSync(current)
     }
     if (stat && !(stat.isDirectory() || (stat.isFile() && stat.nlink === 1)))
       throw Error('Restricted entry')
@@ -311,8 +317,28 @@ export async function readRange(
     throw Error('end_line must be at least start_line')
   if (start === 1 && end === undefined) return read(root, path, signal)
   const file = await safePath(root, path)
-  const stat = await lstat(file)
-  if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular file')
+  const cached = getCachedFile(file)
+  if (cached === undefined) throw Error('ENOENT')
+  if (cached === false) throw Error('Expected a regular file')
+  if (cached) {
+    const text = cached.buf.toString('utf8')
+    let line = 1
+    let pos = 0
+    let startPos = start === 1 ? 0 : -1
+    while (pos < text.length) {
+      const newline = text.indexOf('\n', pos)
+      const next = newline < 0 ? text.length : newline + 1
+      if (line === start && startPos === -1) startPos = pos
+      if (newline >= 0) {
+        if (line === end) {
+          return startPos === -1 ? '' : text.slice(startPos, next)
+        }
+        line++
+      }
+      pos = next
+    }
+    return startPos === -1 ? '' : text.slice(startPos)
+  }
   const stream = createReadStream(file, { encoding: 'utf8', signal })
   let line = 1
   let bytes = 0
@@ -341,6 +367,9 @@ export async function readRange(
 export async function read(root: string, path: string, signal?: AbortSignal) {
   signal?.throwIfAborted()
   const file = await safePath(root, path)
+  const cached = getCachedFile(file)
+  if (cached) return cached.buf.toString('utf8')
+  if (cached === null) throw Error('File too large')
   const stat = await lstat(file)
   if (!stat.isFile()) throw Error('Not a regular file')
   if (stat.size > 1048576) throw Error('File too large')
@@ -362,6 +391,11 @@ export async function write(root: string, path: string, content: string) {
   try {
     if (existing) await chmod(tmp, existing.mode & 0o777)
     await rename(tmp, file)
+    const prev = fileCache.get(file)
+    if (prev) {
+      fileCacheBytes -= prev.buf.length
+      fileCache.delete(file)
+    }
   } catch (error) {
     await rm(tmp, { force: true })
     throw error
@@ -393,44 +427,58 @@ async function* walkFiles(
   }
   async function* visit(dir: string): AsyncGenerator<string> {
     signal?.throwIfAborted()
-    const children = await readdir(dir, { withFileTypes: true }).catch(error => {
+    let children
+    try {
+      children = readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
       if (!onSkip || !unreadable(error)) throw error
       onSkip(true)
-      return []
-    })
+      return
+    }
     const entries = children
       .filter(e => !e.isSymbolicLink() && e.name !== 'node_modules' && !RESTRICTED_NAME.test(e.name))
       .map(e => e.name + (e.isDirectory() ? '/' : ''))
       .sort()
     const prefix = relative(root, dir)
-    for (let start = 0; start < entries.length; start += 64) {
-      signal?.throwIfAborted()
-      const batch = await Promise.all(entries.slice(start, start + 64).map(async name => {
-        const directory = name.endsWith('/')
-        const leaf = directory ? name.slice(0, -1) : name
-        const path = prefix ? join(prefix, leaf) : leaf
-        if (directory && 'glob' in mode && mode.fixed) {
-          const branch = path + '/'
-          if (!mode.fixed.startsWith(branch) && !branch.startsWith(mode.fixed)) return
+    let ops = 0
+    for (const name of entries) {
+      if ((++ops & 63) === 0) {
+        signal?.throwIfAborted()
+        await yieldLoop()
+      }
+      const directory = name.endsWith('/')
+      const leaf = directory ? name.slice(0, -1) : name
+      const path = prefix ? join(prefix, leaf) : leaf
+      if (directory && 'glob' in mode && mode.fixed) {
+        const branch = path + '/'
+        if (!mode.fixed.startsWith(branch) && !branch.startsWith(mode.fixed)) continue
+      }
+      if (directory ? path + '/' < from && !from.startsWith(path + '/') : path < from)
+        continue
+      if (!directory) {
+        if ('search' in mode) {
+          yield path
+          continue
         }
-        if (directory ? path + '/' < from && !from.startsWith(path + '/') : path < from)
-          return
-        if (!directory) {
-          if ('search' in mode) return { file: path }
-          if (!mode.glob(path)) return
-        }
-        const full = join(dir, leaf)
-        const stat = await statIfPresent(full).catch(error => {
-          if (!onSkip || !unreadable(error)) throw error
-          return undefined
-        })
-        if (!stat) onSkip?.(directory)
-        if (directory) return stat?.isDirectory() ? { dir: full } : undefined
-        if (stat?.isFile() && stat.nlink === 1) return { file: path }
-      }))
-      for (const entry of batch) {
-        if (entry?.dir) yield* visit(entry.dir)
-        else if (entry?.file) yield entry.file
+        if (!mode.glob(path)) continue
+      }
+      const full = join(dir, leaf)
+      let st
+      try {
+        st = lstatSync(full)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') st = undefined
+        else if (!onSkip || !unreadable(error)) throw error
+        else st = undefined
+      }
+      if (!st) {
+        onSkip?.(directory)
+        continue
+      }
+      if (directory) {
+        if (st.isDirectory()) yield* visit(full)
+      } else if (st.isFile() && st.nlink === 1) {
+        yield path
       }
     }
   }
@@ -441,7 +489,7 @@ async function* searchBatches(files: AsyncIterable<string>) {
   let batch: string[] = []
   for await (const path of files) {
     batch.push(path)
-    if (batch.length === 16) {
+    if (batch.length === 64) {
       yield batch
       batch = []
     }
@@ -691,6 +739,81 @@ function unreadable(error: unknown) {
     .includes((error as NodeJS.ErrnoException).code ?? '')
 }
 
+const FILE_CACHE_MAX_BYTES = 32 * 1024 * 1024
+type CachedFile = {
+  mtimeMs: number
+  size: number
+  ino: number
+  buf: Buffer
+  utf8: boolean
+  hasNull: boolean
+  hasCR: boolean
+}
+const fileCache = new Map<string, CachedFile>()
+let fileCacheBytes = 0
+
+function getCachedFile(full: string): CachedFile | null | false | undefined {
+  let stat
+  try {
+    stat = lstatSync(full)
+  } catch (error) {
+    if (!unreadable(error)) throw error
+    return undefined
+  }
+  if (!stat.isFile() || stat.nlink !== 1) return false
+  if (stat.size > 1048576) return null
+  const hit = fileCache.get(full)
+  if (
+    hit &&
+    hit.mtimeMs === stat.mtimeMs &&
+    hit.size === stat.size &&
+    hit.ino === stat.ino
+  ) {
+    fileCache.delete(full)
+    fileCache.set(full, hit)
+    return hit
+  }
+  let buf: Buffer
+  try {
+    buf = readFileSync(full)
+  } catch (error) {
+    if (!unreadable(error)) throw error
+    return undefined
+  }
+  const hasNull = buf.includes(0)
+  const hasUtf16Bom =
+    buf.length >= 2 &&
+    ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))
+  const utf8 = !hasNull && !hasUtf16Bom && isUtf8(buf)
+  const hasCR = utf8 && buf.includes(13)
+  const entry: CachedFile = {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    ino: stat.ino,
+    buf,
+    utf8,
+    hasNull,
+    hasCR,
+  }
+  if (hit) {
+    fileCacheBytes -= hit.buf.length
+    fileCache.delete(full)
+  }
+  while (fileCacheBytes + buf.length > FILE_CACHE_MAX_BYTES && fileCache.size > 0) {
+    const oldestKey = fileCache.keys().next().value!
+    const oldest = fileCache.get(oldestKey)!
+    fileCacheBytes -= oldest.buf.length
+    fileCache.delete(oldestKey)
+  }
+  if (buf.length <= FILE_CACHE_MAX_BYTES) {
+    fileCache.set(full, entry)
+    fileCacheBytes += buf.length
+  }
+  return entry
+}
+
+const yieldLoop = () => new Promise<void>(resolve => setImmediate(resolve))
+
 export async function searchFiles(
   root: string,
   query: string,
@@ -706,6 +829,8 @@ export async function searchFiles(
   if (!Number.isFinite(context) || context < 0)
     throw Error('context must be non-negative')
   const re = isRegex ? new RegExp(query) : null
+  const reMulti = isRegex ? new RegExp(query, 'm') : null
+  const queryBuf = !isRegex ? Buffer.from(query, 'utf8') : null
   const matches: SearchMatch[] = []
   const stats = {
     scanned_files: 0,
@@ -722,29 +847,33 @@ export async function searchFiles(
   const files = walkFiles(root, subPath, { search }, signal, cursor?.path)
   for await (const batch of searchBatches(files)) {
     signal?.throwIfAborted()
-    const buffers = await Promise.all(batch.map(async rel => {
-      const full = join(root, rel)
-      try {
-        const stat = await lstat(full)
-        if (!stat.isFile() || stat.nlink !== 1) return false
-        return stat.size > 1048576 ? null : await readFile(full)
-      } catch (error) {
-        if (!unreadable(error)) throw error
-      }
-    }))
-    for (const [index, buf] of buffers.entries()) {
+    await yieldLoop()
+    signal?.throwIfAborted()
+    for (const path of batch) {
       signal?.throwIfAborted()
-      const path = batch[index]
-      if (buf === false) continue
-      if (buf === undefined) {
+      const full = join(root, path)
+      const entry = getCachedFile(full)
+      if (entry === false) continue
+      if (entry === undefined) {
         stats.skipped_unreadable++
         continue
       }
-      if (buf === null) stats.streamed_files++
+      if (entry === null) {
+        stats.streamed_files++
+      } else if (entry.utf8) {
+        if (queryBuf && entry.buf.indexOf(queryBuf) === -1) {
+          stats.scanned_files++
+          continue
+        }
+        if (reMulti && !entry.hasCR && !reMulti.test(entry.buf.toString('utf8'))) {
+          stats.scanned_files++
+          continue
+        }
+      }
       try {
-        const chunks = buf === null
-          ? createReadStream(join(root, path), { highWaterMark: 65536, signal })
-          : [buf]
+        const chunks = entry === null
+          ? createReadStream(full, { highWaterMark: 65536, signal })
+          : [entry.buf]
         const result = await scanText(
           path, chunks, query, re, cursor?.path === path ? cursor.line : 0,
           maxResults - matches.length, context, signal,
@@ -958,8 +1087,33 @@ export async function outlineFile(
 ) {
   signal?.throwIfAborted()
   const file = await safePath(root, path)
-  const stat = await lstat(file)
-  if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular file')
+  const cached = getCachedFile(file)
+  if (cached === undefined) throw Error('ENOENT')
+  if (cached === false) throw Error('Expected a regular file')
+  if (cached) {
+    const symbols: Array<{ line: number; text: string }> = []
+    const text = cached.buf.toString('utf8')
+    let lineNum = 0
+    let pos = 0
+    while (pos < text.length) {
+      const newline = text.indexOf('\n', pos)
+      const endPos = newline < 0 ? text.length : newline
+      const line =
+        endPos > pos && text.charCodeAt(endPos - 1) === 13
+          ? text.slice(pos, endPos - 1)
+          : text.slice(pos, endPos)
+      lineNum++
+      if (combinedSymbolRe.test(line)) {
+        if (symbols.length >= maxSymbols) {
+          return { path, total_lines: lineNum, symbols, truncated: true }
+        }
+        symbols.push({ line: lineNum, text: line.trim().slice(0, 160) })
+      }
+      if (newline < 0) break
+      pos = newline + 1
+    }
+    return { path, total_lines: lineNum, symbols, truncated: false }
+  }
   const stream = createReadStream(file, { encoding: 'utf8', signal })
   const symbols: Array<{ line: number; text: string }> = []
   let lineNum = 0

@@ -22,4 +22,5 @@ description: >-
 3. **Report and check queue:**
    - Send short milestone updates via `post_message` only when useful or blocked.
    - Submit a concise summary (goal, changed files, verification output, remaining risks) via `submit_result`.
-   - Call `get_assignment` once more after `submit_result` in case another task was queued while notifications were grouped.
+   - Call `get_assignment(wait_secs=60)` right after `submit_result` to long-poll and immediately claim the next queued task without waiting for the ~15-minute repeated Gmail trigger interval.
+   - If `get_assignment(wait_secs=60)` returns `null`, call it once more (`recheck_within_secs: 120` in `submit_result`) before ending the session.

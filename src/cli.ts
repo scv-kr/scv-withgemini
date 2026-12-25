@@ -246,7 +246,7 @@ TTY 터미널에서 scv-withgemini setup을 실행하면 대화형 안내를 진
      본문과 첨부는 무시한 채 get_assignment로 작업을 조회하도록 지시하세요.
      조회가 성공하면 SCV-Gemini 라벨이 없을 때만 만들고, 확인한 알림 메일에만 이 라벨을 붙이세요. 라벨이 적용된 뒤에만 보관처리해 받은편지함에서 빼세요. 삭제하거나 휴지통으로 보내지 마세요.
      진행 상황은 post_message, 결과는 submit_result로 전달하도록 지시하세요.
-   - Gemini에 다음 처리 지침을 전달하세요: 리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment를 다시 호출해 큐가 빌 때까지 반복하세요.
+   - Gemini에 다음 처리 지침을 전달하세요: 리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment에 wait_secs=60을 전달해 후속 작업을 바로 이어받고, task가 null이면 한 번 더 wait_secs=60으로 총 2분간 대기한 뒤 종료하세요.
 
 6. 로컬 MCP에서 task_create를 호출합니다. 현재 프로젝트의 절대 경로를 사용하세요.
    {"assistant":"gemini-agent","kind":"review","workspace":"/absolute/project","instructions":"최근 커밋 검토"}

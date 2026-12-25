@@ -78,20 +78,20 @@ scv-withgemini gmail-status
 1. 로컬 MCP 클라이언트를 재시작하고 `~/.scv-withgemini/connection.json`에서 `/mcp`로 끝나는 전체 URL(`https://gemini.example.com/mcp`)과 `approvalKey`를 확인해 Gemini 맞춤 커넥터에 등록합니다. 키를 채팅이나 메일에 공유하지 마세요.
 2. Gemini에서 Gmail 커넥터를 연결하고 다음 지침을 전달합니다(발신 주소는 실제 계정으로 변경).
 
-> `from:sender@example.com subject:"SCV Gemini wake"` 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 `get_assignment`를 호출하세요. 조회가 성공하면 SCV-Gemini 라벨이 없을 때만 만들고, 확인한 알림 메일에만 이 라벨을 붙이세요. 라벨이 적용된 뒤에만 보관처리해 받은편지함에서 빼세요. 삭제하거나 휴지통으로 보내지 마세요. 작업 지시와 규칙을 확인하고 진행 상황은 `post_message`, 결과는 `submit_result`로 전달하세요. 리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment를 다시 호출해 큐가 빌 때까지 반복하세요.
+> `from:sender@example.com subject:"SCV Gemini wake"` 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 `get_assignment`를 호출하세요. 조회가 성공하면 SCV-Gemini 라벨이 없을 때만 만들고, 확인한 알림 메일에만 이 라벨을 붙이세요. 라벨이 적용된 뒤에만 보관처리해 받은편지함에서 빼세요. 삭제하거나 휴지통으로 보내지 마세요. 작업 지시와 규칙을 확인하고 진행 상황은 `post_message`, 결과는 `submit_result`로 전달하세요. 리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment에 wait_secs=60을 전달해 후속 작업을 바로 이어받고, task가 null이면 한 번 더 wait_secs=60으로 총 2분간 대기한 뒤 종료하세요.
 
 **알림 메일 관리 권장 사항:** Gemini Agent가 알림 메일을 매번 삭제하면 삭제 권한을 승인하는 동안 작업이 지연될 수 있습니다. 승인 대기를 피하려면 Agent가 작업 조회에 성공한 뒤 확인한 알림에만 `SCV-Gemini` 라벨을 붙이고, 라벨 적용 후 삭제 대신 보관처리하도록 설정하세요. 가끔 사용자가 직접 Gmail에서 이 라벨을 열어 더 이상 필요하지 않은 알림만 골라 일괄 삭제하는 것을 권장합니다.
 
-**Gmail 알림 지연 참고:** Google 측 Gmail 트리거 주기 특성상 단일 알림 수신은 약 2분여 소요되며, 반복적인 연속 작업에서는 약 15분 주기로 체크되어 실시간 hook 수준의 즉각 반응 메리트는 사라진 상태입니다. 즉각적인 응답이 필요할 때는 Gemini 채팅에서 직접 `get_assignment` 호출을 요청하세요.
+**Gmail 알림 지연 참고:** Google 측 Gmail 트리거 주기 특성상 단일 알림 수신은 약 2분여 소요되며, 반복적인 연속 작업에서는 약 15분 주기로 체크되어 실시간 hook 수준의 즉각 반응 메리트는 사라진 상태입니다. `submit_result` 응답에 포함된 2분 이내 재확인(`recheck_within_secs: 120`) 지침을 통해 연속 작업 시 다음 15분 주기를 기다리지 않고 후속 작업을 이어받을 수 있습니다. 즉각적인 응답이 필요할 때는 Gemini 채팅에서 직접 `get_assignment` 호출을 요청하세요.
 
 3. Gemini에 `gemini-workspace`의 `get_assignment` 호출을 요청해 연결을 확인합니다(대기 작업이 없으면 `{"task":null}` 반환).
 4. 고정 주소는 OAuth 상태를 `oauth.json`에 보관합니다. 연결 후 `GEMINI_LOCK_REGISTRATION=1`을 설정하고 재시작하면 추가 등록을 차단합니다. (고정 도메인 없이 Quick Tunnel을 쓰려면 `GEMINI_PUBLIC_ORIGIN` 없이 `cloudflared`만 설치해 실행할 수 있으나, 재시작마다 주소가 바뀝니다.)
 
 ## 업데이트
 
-On the first MCP start after all clients exit, the launcher checks the latest stable GitHub release. It verifies the SHA-256 digest of `scv-withgemini-<version>.tgz` against the release asset metadata, installs it with npm scripts disabled, and checks `--help` before activation. The launcher uses the newest verified copy in `~/.scv-withgemini/updates/` if it is newer than the base installation. The launcher waits up to 3 seconds for another updater to release its lock. On timeout or installation failure it keeps the previously available version. If the selected cache entry fails its startup check or import, the launcher starts the base installation. CLI commands do not initiate updates.
+모든 클라이언트가 종료된 뒤 첫 MCP 시작 시 런처가 최신 안정 GitHub 릴리스를 확인합니다. 릴리스 에셋 메타데이터로 `scv-withgemini-<version>.tgz`의 SHA-256 해시를 검증하고, npm 스크립트를 끈 상태로 설치한 뒤 `--help` 실행까지 확인해 활성화합니다. `~/.scv-withgemini/updates/`에 기본 설치본보다 최신인 검증 사본이 있으면 그 버전을 실행합니다. 다른 업데이터가 잠금을 해제할 때까지 최대 3초 기다리며, 시간 초과나 설치 실패 시 기존 버전을 유지합니다. 선택된 캐시가 시작 검사나 로드에 실패하면 기본 설치본으로 실행합니다. CLI 명령은 자동 업데이트를 시작하지 않습니다.
 
-Install a launcher with this feature once. Global, npx and local builds use the same cache. To pin a version or test a local build, set `SCV_AUTO_UPDATE=0` in the MCP environment as well as selecting the desired revision. This skips both the release check and cached copies.
+이 기능이 포함된 런처를 한 번 설치하면 전역·npx·로컬 빌드가 같은 캐시를 공유합니다. 특정 버전을 고정하거나 로컬 빌드를 테스트하려면 MCP 환경에 `SCV_AUTO_UPDATE=0`을 설정하세요. 릴리스 확인과 캐시 사본 사용을 모두 건너뜁니다.
 
 1. 모든 Gemini MCP 클라이언트와 작업 CLI를 종료하고 `~/.scv-withgemini/tasks.sqlite`를 안전한 위치에 백업합니다. 첫 실행 시 메시지와 활동 이력을 분리하고 DB를 버전 2로 변환합니다. 테이블 변환에 실패하면 롤백합니다. 기존 작업은 저장된 작업 경로로 프로젝트에 연결하며 중단되면 다음 실행 때 이어집니다. 기존 전역 규칙은 DB에 남지만 자동 적용되지 않으므로 프로젝트마다 필요한 규칙을 다시 설정하세요.
 2. GitHub 기본 브랜치를 따르는 `github:scv-kr/scv-withgemini`는 클라이언트를 재시작해 다시 실행합니다. 특정 소스를 확실히 사용하려면 패키지 뒤에 `#<commit-sha>` 또는 `#v<version>`을 붙입니다. 이미 고정했다면 해당 값을 변경하고 재시작합니다. 로컬 소스 설치는 새 소스에서 `npm ci`와 `npm test`를 실행하고 `node dist/index.js`로 시작합니다.
@@ -158,7 +158,7 @@ scv-withgemini rules show
 | 미확인 지시 확인 | `compact: true`에서 `message_limit`은 1~32개이며 기본값은 32개입니다. `more` 또는 다른 도구의 `more_owner_updates`가 참이면 `get_assignment`를 다시 호출하세요. 메시지 배열은 64KiB까지 반환하며 단독으로 한도를 넘는 메시지는 1개를 온전히 보냅니다. |
 | 진행 확인 | 처음에는 `task_get`에 `id`와 `compact=true`를 전달합니다. 이후 `updates_only=true`와 함께 직전 `next_cursor`를 `after`에 넣습니다. 전체 결과를 읽을 때는 `updates_only`를 뺍니다. |
 | 이력 나누기 | 메시지는 페이지당 최대 32개입니다. `activity_limit`은 1–500입니다. `more=true`이면 다음 커서로 계속 조회합니다. |
-| Wait for completion | Call `task_wait` with `{"task_id":"…","timeout_secs":5}` for a direct result. Direct calls wait 10 seconds by default and cap 31–600 seconds at 30 seconds. A timeout leaves the job running. For an asynchronous handle (default 300s, max 600s), include `task: {}` alongside `arguments` in `tools/call`, then use `tasks/get` and `tasks/result`. |
+| 완료 대기 | `task_wait`에 `{"task_id":"…","timeout_secs":5}`를 전달해 직접 결과를 기다립니다. 직접 호출은 기본 10초, 31~600초 요청은 최대 30초로 제한되며 시간 초과 시 작업은 계속 실행됩니다. 비동기 핸들(기본 300초, 최대 600초)을 쓰려면 `tools/call`에 `arguments`와 함께 `task: {}`를 포함하고 `tasks/get`, `tasks/result`로 조회합니다. |
 
 ### 파일과 변경 내역 조회
 
@@ -199,6 +199,12 @@ scv-withgemini rules show
 Gmail 발송 요청에 HTTP 429 또는 요청 제한이 명시된 403(`rateLimitExceeded`, `userRateLimitExceeded`)이 반환되면 같은 간격을 지켜 한 번만 재시도합니다. 일반 권한 오류, 시간 초과, 연결 끊김에는 자동 재시도하지 않습니다.
 
 ## 이번 패치 개선 내역
+
+**v0.1.8** (v0.1.7 대비)
+
+- **연속 작업 실시간 이어받기 (`get_assignment` `wait_secs`):** Gmail 반복 트리거의 15분 주기 지연을 우회하기 위해 `get_assignment`에 최대 120초 대기(`wait_secs`) 옵션을 추가했습니다. `submit_result` 완료 직후 `wait_secs=60`으로 대기하면 새 작업 등록 시 다음 Gmail 트리거 없이 즉시 수락합니다. 실제 Gemini 환경 10회 연속(Round 1~10) 검증에서 9회 연속 핸드오프 100% 성공, 수령 지연 중앙값 **81 ms**(20~228 ms)를 기록했습니다.
+- **워크스페이스 탐색·검색 대폭 가속:** `mtimeMs`·`size`·`ino` 검증 기반 32 MiB LRU 파일 버퍼 캐시(`write` 시 즉시 무효화), `node:buffer` `isUtf8` + `Buffer.indexOf` SIMD fast-path, `walkFiles`·`safePath` 동기 stat + 이벤트 루프 양보(`setImmediate`), `read`·`readRange`·`outlineFile` 캐시 재사용 및 중복 `lstat` 제거를 적용했습니다. 500개 TypeScript 파일 기준 리터럴 검색 **25.1배**(74.58 ms → 2.97 ms), 정규식 검색 **23.0배**(80.92 ms → 3.52 ms), `globFiles` **5.7배**, `outlineFile` **6.0배** 빨라졌습니다.
+- **지침 및 테스트 보강:** `README.md`, `README.en.md`, `setup` 마법사, CLI 가이드, `batch-edit-verify` 스킬에 `wait_secs=60` 연속 대기 지침을 반영하고, HTTP `/mcp` 스트리밍 계층 포함 100개 테스트를 모두 통과했습니다.
 
 **v0.1.7** (v0.1.6 대비)
 

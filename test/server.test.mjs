@@ -1001,3 +1001,83 @@ test('shared service rejects a changed Gmail destination without printing it', {
   first.stdin.end()
   assert.equal((await closed)[0], 0)
 })
+
+test('HTTP /mcp get_assignment long-poll wakes immediately on new task', { timeout: 8000 }, async (t) => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:')
+  const origin = 'https://longpoll.example.com'
+  const app = application(origin, 'secret-key', tasks)
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port
+
+  const redirect_uri = 'https://example.invalid/callback'
+  const { client_id } = await (
+    await fetch(base + '/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        redirect_uris: [redirect_uri],
+        token_endpoint_auth_method: 'none',
+      }),
+    })
+  ).json()
+  const code_verifier = 'c'.repeat(64)
+  const code_challenge = createHash('sha256').update(code_verifier).digest('base64url')
+  const auth = await fetch(
+    base +
+      '/authorize?' +
+      new URLSearchParams({
+        client_id,
+        redirect_uri,
+        response_type: 'code',
+        code_challenge,
+        code_challenge_method: 'S256',
+        resource: origin + '/mcp',
+      }),
+  )
+  const id = (await auth.text()).match(/name="id" value="([^"]+)"/)?.[1]
+  const approval = await fetch(base + '/approve', {
+    method: 'POST',
+    redirect: 'manual',
+    body: new URLSearchParams({ id, key: 'secret-key' }),
+  })
+  const code = new URL(approval.headers.get('location')).searchParams.get('code')
+  const { access_token } = await (
+    await fetch(base + '/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        client_id,
+        redirect_uri,
+        code,
+        code_verifier,
+        grant_type: 'authorization_code',
+      }),
+    })
+  ).json()
+
+  const t0 = Date.now()
+  const pollReq = fetch(base + '/mcp', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + access_token,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_assignment', arguments: { wait_secs: 5 } },
+    }),
+  })
+  await new Promise((r) => setTimeout(r, 50))
+  const created = await tasks.create(dir, true, 'review', 'http long-poll task')
+  const res = await pollReq
+  const elapsed = Date.now() - t0
+  assert.equal(res.status, 200)
+  const body = await res.json()
+  assert.equal(body.result.structuredContent.task.id, created.task_id)
+  assert.ok(elapsed < 2000, `expected immediate wake, took ${elapsed}ms`)
+})

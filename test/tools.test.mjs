@@ -176,6 +176,26 @@ test('glob_files, search_files, git, run_check, rules, and opt-in run_command', 
     summary: 'reviewed',
   })
   assert.match(submitted.branch_warning, /expected main, got feature/)
+  assert.equal(submitted.recheck_within_secs, 120)
+  assert.match(submitted.next_step, /get_assignment/)
+  assert.match(submitted.next_step, /wait_secs=60/)
+
+  // Long-poll get_assignment with wait_secs claims newly queued work immediately
+  const waitPromise = agentDefault.call('get_assignment', { wait_secs: 5 })
+  await new Promise((r) => setTimeout(r, 40))
+  const followUp = await dev.call('task_create', {
+    assistant: 'gemini-agent',
+    kind: 'review',
+    workspace: dir,
+    workspace_exact: true,
+    instructions: 'follow-up after submit',
+  })
+  const claimedFollowUp = await waitPromise
+  assert.equal(claimedFollowUp.task.id, followUp.task_id)
+  await agentDefault.call('submit_result', {
+    task_id: followUp.task_id,
+    summary: 'follow-up done',
+  })
 
   // Edit task: run_check and opt-in run_command work
   const ed = await dev.call('task_create', {
