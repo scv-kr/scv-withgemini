@@ -236,22 +236,24 @@ export function gmail(dir: string) {
   const config = settings.safeParse(JSON.parse(readFileSync(path, 'utf8')))
   if (!config.success) throw Error('Invalid Gmail settings')
   const { to, ...credentials } = config.data
-  const raw = Buffer.from(
-    [
-      'To: ' + to,
-      'Subject: SCV Gemini wake',
-      'MIME-Version: 1.0',
-      'Content-Type: text/plain; charset=UTF-8',
-      '',
-      'New Gemini work is waiting. Call get_assignment.',
-      '',
-    ].join('\r\n'),
-  ).toString('base64url')
+  const buildRaw = () =>
+    Buffer.from(
+      [
+        'To: ' + to,
+        'Subject: SCV Gemini wake [' + randomBytes(3).toString('hex') + ']',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        '',
+        'New Gemini work is waiting. Call get_assignment.',
+        '',
+      ].join('\r\n'),
+    ).toString('base64url')
   const target = createHash('sha256').update(to.toLowerCase()).digest('hex')
   async function send(signal?: AbortSignal) {
     const grant = await token({ ...credentials, grant_type: 'refresh_token' }, signal)
     if (typeof grant.access_token !== 'string' || !grant.access_token)
       throw Error('Missing Gmail access token')
+    const raw = buildRaw()
     for (let attempt = 0; ; attempt++) {
       await reserveSend(dir, target, signal)
       const timeout = AbortSignal.timeout(20000)

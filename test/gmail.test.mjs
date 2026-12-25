@@ -93,7 +93,7 @@ test('desktop OAuth, offline refresh and Gmail delivery without task content', a
   assert.equal(tasks.get(task_id).state, 'wake_delivered')
   assert.match(
     sent[0],
-    /^To: receiver@example.com\r\nSubject: SCV Gemini wake\r\n/,
+    /^To: receiver@example.com\r\nSubject: SCV Gemini wake \[[a-f0-9]{6}\]\r\n/,
   )
   assert.ok(!sent[0].includes('PRIVATE TASK') && !sent[0].includes(dir))
   now += 15000
