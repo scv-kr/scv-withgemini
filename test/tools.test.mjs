@@ -820,6 +820,27 @@ test('read_files returns inclusive UTF-8 line ranges from a large file', async t
   assert.ok(!text.includes('abc'))
   assert.match(text, /\[REDACTED\]/)
   assert.match(text, /\[REDACTED_PRIVATE_KEY\]/)
+
+  const filesOnly = await agent.call('search_files', {
+    task_id,
+    query: 'a1',
+    files_only: true,
+  })
+  assert.deepEqual(filesOnly.files, [{ path: 'a.txt', count: 1 }])
+  assert.equal('matches' in filesOnly, false)
+
+  const editTask = (await tasks.create(dir, true, 'edit', 'batch edit')).task_id
+  await agent.call('submit_result', { task_id, summary: 'done' })
+  await agent.call('get_assignment')
+  await agent.call('edit_file', {
+    task_id: editTask,
+    path: 'a.txt',
+    edits: [
+      { old: 'a1', new: 'A1' },
+      { old: 'a3', new: 'A3' },
+    ],
+  })
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A1\na2\nA3\n')
 })
 
 test('large diff pages reconstruct Git output and detect changes between pages', async t => {

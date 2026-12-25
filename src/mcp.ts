@@ -534,17 +534,18 @@ export function remote(
   )
   claimed(
     'search_files',
-    'Search text or regex, including large files. Set context_lines for nearby lines. Pass next_cursor as cursor for more. Check skipped_regex_lines for lines over 8 MiB.',
+    'Search text or regex, including large files. Set files_only=true to return matching file paths and counts without line text. Set context_lines for nearby lines. Pass next_cursor as cursor for more. Check skipped_regex_lines for lines over 8 MiB.',
     {
       query: str,
       path: str.optional(),
       regex: z.boolean().optional(),
+      files_only: z.boolean().optional(),
       context_lines: count.max(10).optional(),
       max_results: count.min(1).max(200).optional(),
       cursor: z.strictObject({ path: str, line: count.min(1) }).optional(),
     },
-    (t, a, signal) =>
-      searchFiles(
+    async (t, a, signal) => {
+      const result = await searchFiles(
         t.workspace,
         a.query,
         a.path ?? '.',
@@ -552,8 +553,18 @@ export function remote(
         a.max_results ?? 50,
         signal,
         a.cursor,
-        a.context_lines,
-      ),
+        a.files_only ? 0 : a.context_lines,
+      )
+      if (!a.files_only) return result
+      const counts = new Map<string, number>()
+      for (const m of result.matches)
+        counts.set(m.path, (counts.get(m.path) ?? 0) + 1)
+      const { matches: _matches, ...rest } = result
+      return {
+        files: [...counts.entries()].map(([path, count]) => ({ path, count })),
+        ...rest,
+      }
+    },
   )
   claimed(
     'git',
@@ -617,22 +628,32 @@ export function remote(
   )
   claimed(
     'edit_file',
-    'Replace a unique string.',
-    { path: str, old: str, new: z.string() },
+    'Replace one unique string (old/new) or multiple unique hunks (edits) atomically in one call.',
+    {
+      path: str,
+      old: str.optional(),
+      new: z.string().optional(),
+      edits: z
+        .array(z.strictObject({ old: str, new: z.string() }))
+        .min(1)
+        .max(50)
+        .optional(),
+    },
     async (t, a, signal) => {
       if (t.kind !== 'edit') throw Error('Read only')
-      const text = await read(t.workspace, a.path)
+      const hunks = a.edits ?? (a.old !== undefined && a.new !== undefined ? [{ old: a.old, new: a.new }] : [])
+      if (!hunks.length) throw Error('Provide old/new or edits')
+      let text = await read(t.workspace, a.path)
       signal.throwIfAborted()
-      if (
-        !text.includes(a.old) ||
-        text.indexOf(a.old) !== text.lastIndexOf(a.old)
-      )
-        throw Error('Expected one match')
-      return write(
-        t.workspace,
-        a.path,
-        text.replace(a.old, () => a.new),
-      )
+      for (const hunk of hunks) {
+        if (
+          !text.includes(hunk.old) ||
+          text.indexOf(hunk.old) !== text.lastIndexOf(hunk.old)
+        )
+          throw Error('Expected one match')
+        text = text.replace(hunk.old, () => hunk.new)
+      }
+      return write(t.workspace, a.path, text)
     },
   )
   claimed(
