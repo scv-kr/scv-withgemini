@@ -345,6 +345,40 @@ export function developer(tasks: Tasks, store = new InMemoryTaskStore()) {
 
 const activeCommands = new WeakMap<Tasks, Set<string>>()
 
+const secretPatterns: Array<[RegExp, string]> = [
+  [
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    '[REDACTED_PRIVATE_KEY]',
+  ],
+  [/\bAIza[0-9A-Za-z_-]{35}\b/g, '[REDACTED]'],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/g, '[REDACTED]'],
+  [/\bgithub_pat_[A-Za-z0-9_]{22,}\b/g, '[REDACTED]'],
+  [/\bsk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]'],
+  [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]'],
+  [/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, '[REDACTED]'],
+  [/\bya29\.[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]'],
+  [/(\bAuthorization\s*:\s*Bearer\s+)[^\s"'`]+/gi, '$1[REDACTED]'],
+]
+
+export function redactSecrets(text: string): string {
+  let out = text
+  for (const [pattern, replacement] of secretPatterns) {
+    out = out.replace(pattern, replacement)
+  }
+  return out
+}
+
+function redactValue<T>(value: T): T {
+  if (typeof value === 'string') return redactSecrets(value) as T
+  if (Array.isArray(value)) return value.map((item) => redactValue(item)) as T
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) out[k] = redactValue(v)
+    return out as T
+  }
+  return value
+}
+
 export function remote(
   tasks: Tasks,
   options: { allowShell?: boolean; allowChecks?: boolean; signal?: AbortSignal } = {},
@@ -385,7 +419,7 @@ export function remote(
           if (await retryBusy(() => tasks.hasUpdates(t), signal))
             throw Error('Read owner updates with get_assignment before submitting')
         }
-        const data = await run(t, args, signal)
+        const data = redactValue(await run(t, args, signal))
         if (name === 'run_check' || name === 'run_command') return data
         if (name === 'submit_result') return { ...data, owner_updates: [] }
         const event = name === 'git' && data.action === 'fetch' ? 'git fetch' : undefined

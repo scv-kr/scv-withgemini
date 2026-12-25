@@ -802,6 +802,24 @@ test('read_files returns inclusive UTF-8 line ranges from a large file', async t
     { path: 'b.txt', content: 'b2\nb3\n' },
   ])
   await assert.rejects(agent.call('read_files', { task_id }), /Provide paths or ranges/)
+
+  const fakeGoogleKey = 'AIza' + 'A'.repeat(35)
+  const fakeGhToken = 'ghp_' + 'B'.repeat(36)
+  writeFileSync(
+    join(dir, 'secrets.txt'),
+    `key=${fakeGoogleKey}\ngh=${fakeGhToken}\nAuthorization: Bearer topsecret123\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n`,
+  )
+  const shielded = await agent.call('read_files', {
+    task_id,
+    paths: ['secrets.txt'],
+  })
+  const text = shielded.files[0].content
+  assert.ok(!text.includes(fakeGoogleKey))
+  assert.ok(!text.includes(fakeGhToken))
+  assert.ok(!text.includes('topsecret123'))
+  assert.ok(!text.includes('abc'))
+  assert.match(text, /\[REDACTED\]/)
+  assert.match(text, /\[REDACTED_PRIVATE_KEY\]/)
 })
 
 test('large diff pages reconstruct Git output and detect changes between pages', async t => {
