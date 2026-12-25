@@ -841,6 +841,35 @@ test('read_files returns inclusive UTF-8 line ranges from a large file', async t
     ],
   })
   assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A1\na2\nA3\n')
+
+  writeFileSync(
+    join(dir, 'sample.ts'),
+    'export function alpha() {\n  return 1\n}\nexport class Beta {\n}\n',
+  )
+  const outlined = await agent.call('outline_files', {
+    task_id: editTask,
+    paths: ['sample.ts'],
+  })
+  assert.deepEqual(outlined.files[0].symbols, [
+    { line: 1, text: 'export function alpha() {' },
+    { line: 4, text: 'export class Beta {' },
+  ])
+
+  const batch = await agent.call('batch_inspect', {
+    task_id: editTask,
+    ops: [
+      { op: 'glob', pattern: '*.ts' },
+      { op: 'search', query: 'Beta', files_only: true },
+      { op: 'read', path: 'sample.ts', start_line: 1, end_line: 3 },
+      { op: 'outline', path: 'sample.ts' },
+    ],
+  })
+  assert.equal(batch.results.length, 4)
+  assert.equal(batch.results.every((r) => r.ok), true)
+  assert.deepEqual(batch.results[0].data.files, ['sample.ts'])
+  assert.deepEqual(batch.results[1].data.files, [{ path: 'sample.ts', count: 1 }])
+  assert.equal(batch.results[2].data.content, 'export function alpha() {\n  return 1\n}\n')
+  assert.equal(batch.results[3].data.symbols.length, 2)
 })
 
 test('large diff pages reconstruct Git output and detect changes between pages', async t => {

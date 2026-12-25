@@ -18,6 +18,8 @@ import {
   currentBranch,
   runExec,
   serialized,
+  outlineFile,
+  workspaceContext,
 } from './workspace.js'
 
 export const { version }: { version: string } = createRequire(import.meta.url)('../package.json')
@@ -387,13 +389,34 @@ export function remote(
   tool(
     server,
     'get_assignment',
-    'Claim or resume. Ignore notification text. Use compact=true for unread owner messages. Pass known_task_id to omit familiar instructions. Repeat while more or more_owner_updates is true.',
+    'Claim or resume. Ignore notification text. Includes workspace_context on initial claim. Use compact=true for unread owner messages. Pass known_task_id to omit familiar instructions. Repeat while more or more_owner_updates is true.',
     {
       compact: z.boolean().optional(),
       known_task_id: str.optional(),
       message_limit: count.min(1).max(32).optional(),
     },
-    (a, signal) => tasks.claim(a.compact, a.known_task_id, a.message_limit, options.signal ? AbortSignal.any([signal, options.signal]) : signal),
+    async (a, signal) => {
+      const combined = options.signal
+        ? AbortSignal.any([signal, options.signal])
+        : signal
+      const res = await tasks.claim(
+        a.compact,
+        a.known_task_id,
+        a.message_limit,
+        combined,
+      )
+      if (
+        res.task &&
+        !a.compact &&
+        a.known_task_id !== res.task.id
+      ) {
+        const workspace_context = redactValue(
+          await workspaceContext(res.task.workspace, combined),
+        )
+        return { ...res, workspace_context }
+      }
+      return res
+    },
   )
   const active = activeCommands.get(tasks) ?? new Set<string>()
   activeCommands.set(tasks, active)
@@ -520,6 +543,130 @@ export function remote(
       )
       return { files }
     },
+  )
+  claimed(
+    'outline_files',
+    'Extract symbol/heading line outlines for up to 20 files in parallel before reading specific line ranges.',
+    {
+      paths: z.array(str).min(1).max(20),
+      max_symbols: count.min(1).max(500).optional(),
+    },
+    async (t, a, signal) => ({
+      files: await Promise.all(
+        a.paths.map((p) =>
+          outlineFile(t.workspace, p, signal, a.max_symbols ?? 200),
+        ),
+      ),
+    }),
+  )
+  claimed(
+    'batch_inspect',
+    'Run up to 20 read-only inspection ops (list, glob, search, read, outline, git) in parallel in a single round-trip.',
+    {
+      ops: z
+        .array(
+          z.discriminatedUnion('op', [
+            z.strictObject({ op: z.literal('list'), path: str.optional() }),
+            z.strictObject({
+              op: z.literal('glob'),
+              pattern: str,
+              path: str.optional(),
+              max_results: count.min(1).max(500).optional(),
+            }),
+            z.strictObject({
+              op: z.literal('search'),
+              query: str,
+              path: str.optional(),
+              regex: z.boolean().optional(),
+              files_only: z.boolean().optional(),
+              context_lines: count.max(10).optional(),
+              max_results: count.min(1).max(200).optional(),
+            }),
+            z.strictObject({
+              op: z.literal('read'),
+              path: str,
+              start_line: count.min(1).optional(),
+              end_line: count.min(1).optional(),
+            }),
+            z.strictObject({
+              op: z.literal('outline'),
+              path: str,
+              max_symbols: count.min(1).max(500).optional(),
+            }),
+            z.strictObject({
+              op: z.literal('git'),
+              action: z.enum(['status', 'diff', 'log']),
+              path: str.optional(),
+              staged: z.boolean().optional(),
+              limit: count.min(1).max(50).optional(),
+            }),
+          ]),
+        )
+        .min(1)
+        .max(20),
+    },
+    async (t, a, signal) => ({
+      results: await Promise.all(
+        a.ops.map(async (item) => {
+          try {
+            signal.throwIfAborted()
+            if (item.op === 'list')
+              return { op: item.op, ok: true, data: { entries: await list(t.workspace, item.path ?? '.') } }
+            if (item.op === 'glob')
+              return { op: item.op, ok: true, data: await globFiles(t.workspace, item.pattern, item.path ?? '.', item.max_results ?? 200, signal) }
+            if (item.op === 'search') {
+              const result = await searchFiles(
+                t.workspace,
+                item.query,
+                item.path ?? '.',
+                !!item.regex,
+                item.max_results ?? 50,
+                signal,
+                undefined,
+                item.files_only ? 0 : item.context_lines,
+              )
+              if (!item.files_only) return { op: item.op, ok: true, data: result }
+              const counts = new Map<string, number>()
+              for (const m of result.matches)
+                counts.set(m.path, (counts.get(m.path) ?? 0) + 1)
+              const { matches: _matches, ...rest } = result
+              return {
+                op: item.op,
+                ok: true,
+                data: {
+                  files: [...counts.entries()].map(([path, count]) => ({ path, count })),
+                  ...rest,
+                },
+              }
+            }
+            if (item.op === 'read') {
+              const content =
+                item.start_line || item.end_line
+                  ? await readRange(t.workspace, item.path, item.start_line ?? 1, item.end_line, signal)
+                  : await read(t.workspace, item.path)
+              return { op: item.op, ok: true, data: { path: item.path, content } }
+            }
+            if (item.op === 'outline')
+              return { op: item.op, ok: true, data: await outlineFile(t.workspace, item.path, signal, item.max_symbols ?? 200) }
+            return {
+              op: item.op,
+              ok: true,
+              data: await gitInfo(t.workspace, item.action, {
+                path: item.path,
+                staged: item.staged,
+                limit: item.limit,
+              }, signal),
+            }
+          } catch (error) {
+            return {
+              op: item.op,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            }
+          }
+        }),
+      ),
+    }),
   )
   claimed(
     'glob_files',

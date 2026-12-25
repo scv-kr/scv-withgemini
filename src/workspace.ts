@@ -867,3 +867,56 @@ export async function runExec(
     signal.removeEventListener('abort', abort)
   }
 }
+
+const symbolPatterns = [
+  /^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|type|interface|enum)\s+\w+/,
+  /^\s*(?:async\s+)?function\s+\w+/,
+  /^\s*(?:abstract\s+)?class\s+\w+/,
+  /^\s*(?:async\s+)?def\s+\w+/,
+  /^\s*func\s+(?:\([^)]*\)\s*)?\w+/,
+  /^\s*(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+\w+/,
+  /^\s*type\s+\w+\s+(?:struct|interface)\b/,
+  /^#{1,3}\s+\S/,
+]
+
+export async function outlineFile(
+  root: string,
+  path: string,
+  signal?: AbortSignal,
+  maxSymbols = 200,
+) {
+  signal?.throwIfAborted()
+  const content = await read(root, path)
+  const lines = content.split(/\r?\n/)
+  const symbols: Array<{ line: number; text: string }> = []
+  let truncated = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (symbolPatterns.some((re) => re.test(line))) {
+      if (symbols.length >= maxSymbols) {
+        truncated = true
+        break
+      }
+      symbols.push({ line: i + 1, text: line.trim().slice(0, 160) })
+    }
+  }
+  return { path, total_lines: lines.length, symbols, truncated }
+}
+
+export async function workspaceContext(root: string, signal?: AbortSignal) {
+  const [entriesRes, branchRes, statusRes] = await Promise.allSettled([
+    list(root, '.'),
+    currentBranch(root, signal),
+    gitInfo(root, 'status', {}, signal),
+  ])
+  const entries =
+    entriesRes.status === 'fulfilled' ? entriesRes.value.slice(0, 60) : undefined
+  const branch = branchRes.status === 'fulfilled' ? branchRes.value : undefined
+  const git_status =
+    statusRes.status === 'fulfilled' ? statusRes.value.output : undefined
+  return {
+    ...(entries ? { entries } : {}),
+    ...(branch ? { branch } : {}),
+    ...(git_status !== undefined ? { git_status } : {}),
+  }
+}
