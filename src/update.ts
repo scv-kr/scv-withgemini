@@ -44,7 +44,7 @@ async function install(root: string, current: string) {
   const file = name + '-' + next + '.tgz'
   const asset = release.assets.find(a => a.name === file)
   if (!asset?.digest) throw Error('Missing release package or SHA-256 digest')
-  const download = await fetch('https://github.com/scv-kr/' + name + '/releases/download/v' + next + '/' + file, { signal })
+  const download = await fetch('https://github.com/scv-kr/' + name + '/releases/download/v' + next + '/' + file, { signal: AbortSignal.timeout(30000) })
   if (!download.ok) throw Error('Download HTTP ' + download.status)
   const bytes = Buffer.from(await download.arrayBuffer())
   if ('sha256:' + createHash('sha256').update(bytes).digest('hex') !== asset.digest)

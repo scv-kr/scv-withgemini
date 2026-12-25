@@ -163,6 +163,8 @@ scv-withgemini gmail-login "/mnt/c/Users/사용자명/Downloads/client_secret_�
         }
         const value = callback.searchParams.get('code')
         res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.setHeader('X-Content-Type-Options', 'nosniff')
         res.end('Return to the terminal to check authorization.')
         if (value) resolve(value)
         else reject(Error('Consent denied'))

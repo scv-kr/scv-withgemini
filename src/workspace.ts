@@ -272,7 +272,7 @@ export async function gitFetch(clone: string, signal?: AbortSignal) {
 }
 
 const RESTRICTED_NAME =
-  /^\.git$|^\.env($|\.)|^\.ssh$|^\.npmrc$|^\.scv-withgemini$|^\.scv-codegraph$|^\.aws$|^\.gnupg$|^\.netrc$|^\.pypirc$|^id_rsa($|\.)|^id_ed25519($|\.)|client_secret.*\.json$|\.(pem|key)$/i
+  /^\.git$|^\.env($|\.)|^\.envrc$|^\.git-credentials$|^\.ssh$|^\.npmrc$|^\.scv-withgemini$|^\.scv-codegraph$|^\.aws$|^\.gnupg$|^\.netrc$|^\.pypirc$|^\.docker$|^id_(rsa|ed25519|ecdsa|dsa)($|\.)|^credentials\.json$|^(gmail|oauth|connection)\.json$|client_secret.*\.json$|\.(pem|key|p12|pfx|kdbx|jks)$/i
 
 async function safePath(root: string, path: string, create = false) {
   if (path === '.') return root
@@ -305,6 +305,8 @@ export async function readRange(
 ) {
   if (end !== undefined && end < start) throw Error('end_line must be at least start_line')
   const file = await safePath(root, path)
+  const stat = await lstat(file)
+  if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular file')
   const stream = createReadStream(file, { encoding: 'utf8', signal })
   let line = 1
   let bytes = 0
