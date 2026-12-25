@@ -820,7 +820,7 @@ export function remote(
     { path: str, content: z.string() },
     (t, a) => {
       if (t.kind !== 'edit') throw Error('Read only')
-      return write(t.workspace, a.path, a.content)
+      return serialized(t.workspace, () => write(t.workspace, a.path, a.content))
     },
   )
   claimed(
@@ -851,44 +851,46 @@ export function remote(
     },
     async (t, a, signal) => {
       if (t.kind !== 'edit') throw Error('Read only')
-      if (a.files) {
-        const prepared = await Promise.all(
-          a.files.map(async (file) => {
-            let text = await read(t.workspace, file.path)
-            signal.throwIfAborted()
-            for (const hunk of file.edits) {
-              if (
-                !text.includes(hunk.old) ||
-                text.indexOf(hunk.old) !== text.lastIndexOf(hunk.old)
-              )
-                throw Error(`Expected one match in ${file.path}`)
-              text = text.replace(hunk.old, () => hunk.new)
-            }
-            return { path: file.path, text }
-          }),
-        )
-        const written = await Promise.all(
-          prepared.map(async ({ path, text }) => ({
-            path,
-            ...(await write(t.workspace, path, text)),
-          })),
-        )
-        return { files: written }
-      }
-      if (!a.path) throw Error('Provide path or files')
-      const hunks = a.edits ?? (a.old !== undefined && a.new !== undefined ? [{ old: a.old, new: a.new }] : [])
-      if (!hunks.length) throw Error('Provide old/new or edits')
-      let text = await read(t.workspace, a.path)
-      signal.throwIfAborted()
-      for (const hunk of hunks) {
-        if (
-          !text.includes(hunk.old) ||
-          text.indexOf(hunk.old) !== text.lastIndexOf(hunk.old)
-        )
-          throw Error('Expected one match')
-        text = text.replace(hunk.old, () => hunk.new)
-      }
-      return write(t.workspace, a.path, text)
+      return serialized(t.workspace, async () => {
+        if (a.files) {
+          const prepared = await Promise.all(
+            a.files.map(async (file) => {
+              let text = await read(t.workspace, file.path)
+              signal.throwIfAborted()
+              for (const hunk of file.edits) {
+                if (
+                  !text.includes(hunk.old) ||
+                  text.indexOf(hunk.old) !== text.lastIndexOf(hunk.old)
+                )
+                  throw Error(`Expected one match in ${file.path}`)
+                text = text.replace(hunk.old, () => hunk.new)
+              }
+              return { path: file.path, text }
+            }),
+          )
+          const written = await Promise.all(
+            prepared.map(async ({ path, text }) => ({
+              path,
+              ...(await write(t.workspace, path, text)),
+            })),
+          )
+          return { files: written }
+        }
+        if (!a.path) throw Error('Provide path or files')
+        const hunks = a.edits ?? (a.old !== undefined && a.new !== undefined ? [{ old: a.old, new: a.new }] : [])
+        if (!hunks.length) throw Error('Provide old/new or edits')
+        let text = await read(t.workspace, a.path)
+        signal.throwIfAborted()
+        for (const hunk of hunks) {
+          if (
+            !text.includes(hunk.old) ||
+            text.indexOf(hunk.old) !== text.lastIndexOf(hunk.old)
+          )
+            throw Error('Expected one match')
+          text = text.replace(hunk.old, () => hunk.new)
+        }
+        return write(t.workspace, a.path, text)
+      })
     },
   )
   claimed(

@@ -132,8 +132,13 @@ export function application(
   function issue(g: Grant) {
     const access_token = nonce()
     const refresh_token = nonce()
-    tokens.set(access_token, { ...g, until: Date.now() + 3600000 })
-    refresh.set(refresh_token, { ...g, until: Date.now() + 30 * 86400000 })
+    const now = Date.now()
+    for (const [k, v] of tokens) if (v.until < now) tokens.delete(k)
+    for (const [k, v] of refresh) if (v.until < now) refresh.delete(k)
+    while (tokens.size >= 1000) tokens.delete(tokens.keys().next().value!)
+    while (refresh.size >= 1000) refresh.delete(refresh.keys().next().value!)
+    tokens.set(access_token, { ...g, until: now + 3600000 })
+    refresh.set(refresh_token, { ...g, until: now + 30 * 86400000 })
     persist()
     return {
       token_type: 'Bearer',
@@ -173,6 +178,7 @@ export function application(
         throw new InvalidGrantError('Invalid grant')
       const id = nonce()
       for (const [k, v] of pending) if (v.until < Date.now()) pending.delete(k)
+      while (pending.size >= 500) pending.delete(pending.keys().next().value!)
       pending.set(id, {
         client: client.client_id,
         params,
@@ -208,12 +214,20 @@ export function application(
       return issue(g)
     },
     async exchangeRefreshToken(client, token, scopes, audience) {
-      const g = grant(refresh, token, client.client_id)
+      let g: Grant
+      try {
+        g = grant(refresh, token, client.client_id)
+      } catch (err) {
+        audit('token.refresh_denied', `client=${client.client_id.slice(0, 8)}`)
+        throw err
+      }
       if (
         (audience && audience.href !== resource.href) ||
         scopes?.some((s) => !g.params.scopes?.includes(s))
-      )
+      ) {
+        audit('token.refresh_denied', `client=${client.client_id.slice(0, 8)}`)
         throw new InvalidGrantError('Invalid grant')
+      }
       refresh.delete(token)
       return issue(g)
     },
