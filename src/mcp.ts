@@ -364,7 +364,7 @@ const secretPatterns: Array<[RegExp, string]> = [
   [/\bnpm_[A-Za-z0-9]{36}\b/g, '[REDACTED]'],
   [/\bsk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]'],
   [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]'],
-  [/\bxox[baprs e]-[0-9A-Za-z-]{10,}\b/g, '[REDACTED]'],
+  [/\bxox[baprse]-[0-9A-Za-z-]{10,}\b/g, '[REDACTED]'],
   [/\bya29\.[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]'],
   [/(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)[^\s"'`]+/gi, '$1[REDACTED]'],
 ]
@@ -648,16 +648,22 @@ export function remote(
         .min(1)
         .max(20),
     }),
-    async (t, a, signal) => ({
-      results: await Promise.all(
-        a.ops.map(async (item) => {
+    async (t, a, signal) => {
+      const results = new Array(a.ops.length)
+      const concurrency = Math.min(6, a.ops.length)
+      let next = 0
+      const worker = async () => {
+        for (;;) {
+          const index = next++
+          if (index >= a.ops.length) return
+          const item = a.ops[index]
           try {
             signal.throwIfAborted()
             if (item.op === 'list')
-              return { op: item.op, ok: true, data: { entries: await list(t.workspace, item.path ?? '.') } }
-            if (item.op === 'glob')
-              return { op: item.op, ok: true, data: await globFiles(t.workspace, item.pattern, item.path ?? '.', item.max_results ?? 200, signal) }
-            if (item.op === 'search') {
+              results[index] = { op: item.op, ok: true, data: { entries: await list(t.workspace, item.path ?? '.') } }
+            else if (item.op === 'glob')
+              results[index] = { op: item.op, ok: true, data: await globFiles(t.workspace, item.pattern, item.path ?? '.', item.max_results ?? 200, signal) }
+            else if (item.op === 'search') {
               const result = await searchFiles(
                 t.workspace,
                 item.query,
@@ -668,37 +674,37 @@ export function remote(
                 undefined,
                 item.files_only ? 0 : item.context_lines,
               )
-              if (!item.files_only) return { op: item.op, ok: true, data: result }
-              return { op: item.op, ok: true, data: formatFilesOnly(result) }
-            }
-            if (item.op === 'read') {
+              results[index] = { op: item.op, ok: true, data: item.files_only ? formatFilesOnly(result) : result }
+            } else if (item.op === 'read') {
               const content =
                 item.start_line || item.end_line
                   ? await readRange(t.workspace, item.path, item.start_line ?? 1, item.end_line, signal)
                   : await read(t.workspace, item.path, signal)
-              return { op: item.op, ok: true, data: { path: item.path, content } }
-            }
-            if (item.op === 'outline')
-              return { op: item.op, ok: true, data: await outlineFile(t.workspace, item.path, signal, item.max_symbols ?? 200) }
-            return {
-              op: item.op,
-              ok: true,
-              data: await gitInfo(t.workspace, item.action, {
-                path: item.path,
-                staged: item.staged,
-                limit: item.limit,
-              }, signal),
-            }
+              results[index] = { op: item.op, ok: true, data: { path: item.path, content } }
+            } else if (item.op === 'outline')
+              results[index] = { op: item.op, ok: true, data: await outlineFile(t.workspace, item.path, signal, item.max_symbols ?? 200) }
+            else
+              results[index] = {
+                op: item.op,
+                ok: true,
+                data: await gitInfo(t.workspace, item.action, {
+                  path: item.path,
+                  staged: item.staged,
+                  limit: item.limit,
+                }, signal),
+              }
           } catch (error) {
-            return {
+            results[index] = {
               op: item.op,
               ok: false,
               error: error instanceof Error ? error.message : String(error),
             }
           }
-        }),
-      ),
-    }),
+        }
+      }
+      await Promise.all(Array.from({ length: concurrency }, worker))
+      return { results }
+    },
   )
   claimed(
     'glob_files',
@@ -795,7 +801,17 @@ export function remote(
           }
         }
         const poll = setInterval(checkState, 100)
-        tasks.changeSignal.addEventListener('change', checkState)
+        let watched: AbortSignal | undefined
+        const watchChange = () => {
+          if (controller.signal.aborted) return
+          watched = tasks.changeSignal
+          watched.addEventListener('abort', onChange, { once: true })
+        }
+        const onChange = () => {
+          checkState()
+          watchChange()
+        }
+        watchChange()
         try {
           const combined = AbortSignal.any(signals)
           const checks = await Promise.all(
@@ -825,7 +841,7 @@ export function remote(
         } finally {
           controller.abort()
           clearInterval(poll)
-          tasks.changeSignal.removeEventListener('change', checkState)
+          watched?.removeEventListener('abort', onChange)
           active.delete(t.id)
         }
       },

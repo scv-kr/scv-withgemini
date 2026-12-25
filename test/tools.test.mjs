@@ -947,6 +947,24 @@ test('read_files returns inclusive UTF-8 line ranges from a large file', async t
   assert.match(multiChecks.results[0].stdout, /ok1/)
   assert.equal(multiChecks.results[1].exit_code, 0)
   assert.match(multiChecks.results[1].stdout, /ok2/)
+
+  await assert.rejects(
+    agent.call('edit_file', {
+      task_id: editTask,
+      files: [
+        { path: 'a.txt', edits: [{ old: 'A1', new: 'x' }] },
+        { path: 'a.txt', edits: [{ old: 'A2', new: 'y' }] },
+      ],
+    }),
+    /Duplicate file path/,
+  )
+  await assert.rejects(
+    checkAgent.call('run_check', {
+      task_id: editTask,
+      names: ['c1', 'c1'],
+    }),
+    /Duplicate check names/,
+  )
 })
 
 test('large diff pages reconstruct Git output and detect changes between pages', async t => {

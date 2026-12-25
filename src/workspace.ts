@@ -957,36 +957,60 @@ export async function outlineFile(
   maxSymbols = 200,
 ) {
   signal?.throwIfAborted()
-  const content = await read(root, path, signal)
-  const lines = content.split(/\r?\n/)
+  const file = await safePath(root, path)
+  const stat = await lstat(file)
+  if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular file')
+  const stream = createReadStream(file, { encoding: 'utf8', signal })
   const symbols: Array<{ line: number; text: string }> = []
+  let lineNum = 0
+  let tail = ''
   let truncated = false
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    if (combinedSymbolRe.test(line)) {
-      if (symbols.length >= maxSymbols) {
-        truncated = true
-        break
+  try {
+    for await (const chunk of stream) {
+      const parts = (tail + chunk).split(/\r?\n/)
+      tail = parts.pop() ?? ''
+      for (const line of parts) {
+        lineNum++
+        if (combinedSymbolRe.test(line)) {
+          if (symbols.length >= maxSymbols) {
+            truncated = true
+            stream.destroy()
+            return { path, total_lines: lineNum, symbols, truncated }
+          }
+          symbols.push({ line: lineNum, text: line.trim().slice(0, 160) })
+        }
       }
-      symbols.push({ line: i + 1, text: line.trim().slice(0, 160) })
     }
+    if (tail) {
+      lineNum++
+      if (combinedSymbolRe.test(tail)) {
+        if (symbols.length >= maxSymbols) truncated = true
+        else symbols.push({ line: lineNum, text: tail.trim().slice(0, 160) })
+      }
+    }
+  } finally {
+    stream.destroy()
   }
-  return { path, total_lines: lines.length, symbols, truncated }
+  return { path, total_lines: lineNum, symbols, truncated }
 }
 
 export async function workspaceContext(root: string, signal?: AbortSignal) {
-  const [entriesRes, branchRes, statusRes] = await Promise.allSettled([
+  const [entriesRes, statusRes] = await Promise.allSettled([
     list(root, '.'),
-    currentBranch(root, signal),
     gitInfo(root, 'status', {}, signal),
   ])
   const entries =
     entriesRes.status === 'fulfilled' ? entriesRes.value.slice(0, 60) : undefined
   const entries_truncated =
     entriesRes.status === 'fulfilled' ? entriesRes.value.length > 60 : undefined
-  const branch = branchRes.status === 'fulfilled' ? branchRes.value : undefined
   const git_status =
     statusRes.status === 'fulfilled' ? statusRes.value.output : undefined
+  let branch: string | undefined
+  if (git_status) {
+    const first = git_status.split(/\r?\n/, 1)[0] ?? ''
+    const m = first.match(/^##\s+([^\s.]+)/)
+    if (m && m[1] !== 'HEAD') branch = m[1]
+  }
   return {
     ...(entries ? { entries } : {}),
     ...(entries_truncated ? { entries_truncated } : {}),

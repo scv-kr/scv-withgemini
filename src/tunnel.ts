@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -99,15 +100,15 @@ export async function setupTunnel(
     '  - service: http_status:404',
     '',
   ].join('\n')
-  const tmpConfig = `${configPath}.${process.pid}.tmp`
-  writeFileSync(tmpConfig, yaml, { mode: 0o600 })
+  const tmpConfig = `${configPath}.${randomBytes(6).toString('hex')}.tmp`
+  writeFileSync(tmpConfig, yaml, { mode: 0o600, flag: 'wx' })
   renameSync(tmpConfig, configPath)
   const brandingPath = join(dir, 'branding.json')
-  const tmpBranding = `${brandingPath}.${process.pid}.tmp`
+  const tmpBranding = `${brandingPath}.${randomBytes(6).toString('hex')}.tmp`
   writeFileSync(
     tmpBranding,
     JSON.stringify({ enabled: branding }, null, 2) + '\n',
-    { mode: 0o600 },
+    { mode: 0o600, flag: 'wx' },
   )
   renameSync(tmpBranding, brandingPath)
   const origin = `https://${hostname}`
