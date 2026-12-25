@@ -650,21 +650,24 @@ async function scanText(
   if (Array.isArray(chunks) && chunks.length === 1) {
     signal?.throwIfAborted()
     const buf = chunks[0]
+    let utf8Confirmed = false
     if (
       !regex &&
       query &&
       buf.length >= 2 &&
       !(buf[0] === 0xff && buf[1] === 0xfe) &&
       !(buf[0] === 0xfe && buf[1] === 0xff) &&
-      !buf.includes(0) &&
-      !buf.includes(query, 0, 'utf8')
+      !buf.includes(0)
     ) {
-      return { matches: [], more: false, skipped: 0 }
+      if (!buf.includes(query, 0, 'utf8'))
+        return { matches: [], more: false, skipped: 0 }
+      utf8Confirmed = true
     }
     const dec = searchDecoder(buf, true)
     const text = dec.decode(buf)
-    if (text.includes('\0')) return null
-    if (!regex && !text.includes(query)) return { matches: [], more: false, skipped: 0 }
+    if (!utf8Confirmed && text.includes('\0')) return null
+    if (!utf8Confirmed && !regex && !text.includes(query))
+      return { matches: [], more: false, skipped: 0 }
     consume(text)
     if (cr) append('\r')
     if (head.length || lineNumber === 1) finishLine()
@@ -954,7 +957,7 @@ export async function outlineFile(
   maxSymbols = 200,
 ) {
   signal?.throwIfAborted()
-  const content = await read(root, path)
+  const content = await read(root, path, signal)
   const lines = content.split(/\r?\n/)
   const symbols: Array<{ line: number; text: string }> = []
   let truncated = false
@@ -979,11 +982,14 @@ export async function workspaceContext(root: string, signal?: AbortSignal) {
   ])
   const entries =
     entriesRes.status === 'fulfilled' ? entriesRes.value.slice(0, 60) : undefined
+  const entries_truncated =
+    entriesRes.status === 'fulfilled' ? entriesRes.value.length > 60 : undefined
   const branch = branchRes.status === 'fulfilled' ? branchRes.value : undefined
   const git_status =
     statusRes.status === 'fulfilled' ? statusRes.value.output : undefined
   return {
     ...(entries ? { entries } : {}),
+    ...(entries_truncated ? { entries_truncated } : {}),
     ...(branch ? { branch } : {}),
     ...(git_status !== undefined ? { git_status } : {}),
   }

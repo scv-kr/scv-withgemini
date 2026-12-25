@@ -284,6 +284,8 @@ export function application(
       }
       pending.delete(req.body.id)
       const code = nonce()
+      for (const [k, v] of codes) if (v.until < now) codes.delete(k)
+      while (codes.size >= 500) codes.delete(codes.keys().next().value!)
       codes.set(code, { ...g, until: now + 60000 })
       const url = new URL(g.params.redirectUri)
       url.searchParams.set('code', code)
@@ -340,7 +342,7 @@ export function application(
     const page = (title: string, body: string) =>
       `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} - scv-withgemini</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#222}a{color:#0b57d0}nav{margin-top:1.5rem;padding-top:1rem;border-top:1px solid #ddd}</style></head><body>${body}<nav><a href="/">Home</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></nav></body></html>`
     app.get('/', (_req, res) => {
-      res.type('html').send(
+      res.set('X-Content-Type-Options', 'nosniff').type('html').send(
         page(
           'Home',
           `<h1>scv-withgemini</h1>
@@ -350,7 +352,7 @@ export function application(
       )
     })
     app.get('/privacy', (_req, res) => {
-      res.type('html').send(
+      res.set('X-Content-Type-Options', 'nosniff').type('html').send(
         page(
           'Privacy Policy',
           `<h1>Privacy Policy</h1>
@@ -366,7 +368,7 @@ export function application(
       )
     })
     app.get('/terms', (_req, res) => {
-      res.type('html').send(
+      res.set('X-Content-Type-Options', 'nosniff').type('html').send(
         page(
           'Terms of Service',
           `<h1>Terms of Service</h1>

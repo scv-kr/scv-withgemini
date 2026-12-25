@@ -51,6 +51,8 @@ async function install(root: string, current: string) {
     throw Error('Missing release package or SHA-256 digest')
   const download = await fetch('https://github.com/scv-kr/' + name + '/releases/download/v' + next + '/' + file, { signal: AbortSignal.timeout(30000) })
   if (!download.ok) throw Error('Download HTTP ' + download.status)
+  if (download.url && new URL(download.url).protocol !== 'https:')
+    throw Error('Insecure download redirect')
   const maxBytes = 50 * 1024 * 1024
   const contentLength = Number(download.headers.get('content-length'))
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {

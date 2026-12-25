@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -12,7 +12,8 @@ const uuidRe =
 
 export function brandingEnabled(dir: string): boolean {
   const path = join(dir, 'branding.json')
-  if (!existsSync(path)) return false
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat || !stat.isFile() || stat.mode & 0o077) return false
   try {
     return JSON.parse(readFileSync(path, 'utf8'))?.enabled === true
   } catch {
@@ -98,12 +99,17 @@ export async function setupTunnel(
     '  - service: http_status:404',
     '',
   ].join('\n')
-  writeFileSync(configPath, yaml, { mode: 0o600 })
+  const tmpConfig = `${configPath}.${process.pid}.tmp`
+  writeFileSync(tmpConfig, yaml, { mode: 0o600 })
+  renameSync(tmpConfig, configPath)
+  const brandingPath = join(dir, 'branding.json')
+  const tmpBranding = `${brandingPath}.${process.pid}.tmp`
   writeFileSync(
-    join(dir, 'branding.json'),
+    tmpBranding,
     JSON.stringify({ enabled: branding }, null, 2) + '\n',
     { mode: 0o600 },
   )
+  renameSync(tmpBranding, brandingPath)
   const origin = `https://${hostname}`
   const brandingLines = branding
     ? `\n   Home:     ${origin}/\n   Privacy:  ${origin}/privacy\n   Terms:    ${origin}/terms`

@@ -360,15 +360,17 @@ const secretPatterns: Array<[RegExp, string]> = [
   [/\bAIza[0-9A-Za-z_-]{35}\b/g, '[REDACTED]'],
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/g, '[REDACTED]'],
   [/\bgithub_pat_[A-Za-z0-9_]{22,}\b/g, '[REDACTED]'],
+  [/\bglpat-[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]'],
+  [/\bnpm_[A-Za-z0-9]{36}\b/g, '[REDACTED]'],
   [/\bsk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]'],
   [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]'],
-  [/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, '[REDACTED]'],
+  [/\bxox[baprs e]-[0-9A-Za-z-]{10,}\b/g, '[REDACTED]'],
   [/\bya29\.[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]'],
-  [/(\bAuthorization\s*:\s*Bearer\s+)[^\s"'`]+/gi, '$1[REDACTED]'],
+  [/(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)[^\s"'`]+/gi, '$1[REDACTED]'],
 ]
 
 const secretHintRe =
-  /PRIVATE KEY|AIza|gh[pousr]_|github_pat_|sk-|AKIA|xox[baprs]-|ya29\.|Bearer\s/i
+  /PRIVATE KEY|AIza|gh[pousr]_|github_pat_|glpat-|npm_|sk-|AKIA|xox[baprse]-|ya29\.|(?:Bearer|Basic)\s/i
 
 export function redactSecrets(text: string): string {
   if (!secretHintRe.test(text)) return text
@@ -388,6 +390,19 @@ function redactValue<T>(value: T): T {
     return out as T
   }
   return value
+}
+
+function formatFilesOnly<T extends { matches: Array<{ path: string }> }>(
+  result: T,
+) {
+  const counts = new Map<string, number>()
+  for (const m of result.matches)
+    counts.set(m.path, (counts.get(m.path) ?? 0) + 1)
+  const { matches: _matches, ...rest } = result
+  return {
+    files: [...counts.entries()].map(([path, count]) => ({ path, count })),
+    ...rest,
+  }
 }
 
 export function remote(
@@ -654,24 +669,13 @@ export function remote(
                 item.files_only ? 0 : item.context_lines,
               )
               if (!item.files_only) return { op: item.op, ok: true, data: result }
-              const counts = new Map<string, number>()
-              for (const m of result.matches)
-                counts.set(m.path, (counts.get(m.path) ?? 0) + 1)
-              const { matches: _matches, ...rest } = result
-              return {
-                op: item.op,
-                ok: true,
-                data: {
-                  files: [...counts.entries()].map(([path, count]) => ({ path, count })),
-                  ...rest,
-                },
-              }
+              return { op: item.op, ok: true, data: formatFilesOnly(result) }
             }
             if (item.op === 'read') {
               const content =
                 item.start_line || item.end_line
                   ? await readRange(t.workspace, item.path, item.start_line ?? 1, item.end_line, signal)
-                  : await read(t.workspace, item.path)
+                  : await read(t.workspace, item.path, signal)
               return { op: item.op, ok: true, data: { path: item.path, content } }
             }
             if (item.op === 'outline')
@@ -731,14 +735,7 @@ export function remote(
         a.files_only ? 0 : a.context_lines,
       )
       if (!a.files_only) return result
-      const counts = new Map<string, number>()
-      for (const m of result.matches)
-        counts.set(m.path, (counts.get(m.path) ?? 0) + 1)
-      const { matches: _matches, ...rest } = result
-      return {
-        files: [...counts.entries()].map(([path, count]) => ({ path, count })),
-        ...rest,
-      }
+      return formatFilesOnly(result)
     },
   )
   claimed(
@@ -776,6 +773,8 @@ export function remote(
         if (t.kind !== 'edit') throw Error('Read only')
         const listNames = a.names ?? (a.name ? [a.name] : [])
         if (!listNames.length) throw Error('Provide name or names')
+        if (new Set(listNames).size !== listNames.length)
+          throw Error('Duplicate check names')
         if (listNames.length === 1 && !a.names) {
           const single = listNames[0]
           const check = await retryBusy(() => tasks.getCheck(t.workspace, single), signal)
@@ -783,27 +782,29 @@ export function remote(
           const outcome = await execute(t, signal, check.argv, check.timeout_secs, 'check ' + single)
           return { name: single, ...outcome }
         }
-        const checks = await Promise.all(
-          listNames.map(async (n) => {
-            const check = await retryBusy(() => tasks.getCheck(t.workspace, n), signal)
-            if (!check) throw Error('Unknown check: ' + n)
-            return { name: n, check }
-          }),
-        )
         if (active.has(t.id)) throw Error('A command is still running')
         active.add(t.id)
         const controller = new AbortController()
         const signals = [signal, controller.signal]
-        const poll = setInterval(() => {
+        const checkState = () => {
           try {
             if (tasks.status(t.id).state !== 'accepted') controller.abort()
           } catch (error) {
             if ((error as { errcode?: number }).errcode === 5) return
             controller.abort(error)
           }
-        }, 100)
+        }
+        const poll = setInterval(checkState, 100)
+        tasks.changeSignal.addEventListener('change', checkState)
         try {
           const combined = AbortSignal.any(signals)
+          const checks = await Promise.all(
+            listNames.map(async (n) => {
+              const check = await retryBusy(() => tasks.getCheck(t.workspace, n), combined)
+              if (!check) throw Error('Unknown check: ' + n)
+              return { name: n, check }
+            }),
+          )
           const results = await Promise.all(
             checks.map(async ({ name, check }) => ({
               name,
@@ -822,7 +823,9 @@ export function remote(
             ...(await retryBusy(() => tasks.deliverUpdates(t.id, `checks ${summary}`, combined))),
           }
         } finally {
+          controller.abort()
           clearInterval(poll)
+          tasks.changeSignal.removeEventListener('change', checkState)
           active.delete(t.id)
         }
       },
@@ -881,10 +884,16 @@ export function remote(
       if (t.kind !== 'edit') throw Error('Read only')
       return serialized(t.workspace, async () => {
         if (a.files) {
+          const seen = new Set<string>()
+          for (const file of a.files) {
+            if (seen.has(file.path)) throw Error(`Duplicate file path: ${file.path}`)
+            seen.add(file.path)
+          }
           const prepared = await Promise.all(
             a.files.map(async (file) => {
-              let text = await read(t.workspace, file.path)
+              const original = await read(t.workspace, file.path, signal)
               signal.throwIfAborted()
+              let text = original
               for (const hunk of file.edits) {
                 if (
                   !text.includes(hunk.old) ||
@@ -893,21 +902,31 @@ export function remote(
                   throw Error(`Expected one match in ${file.path}`)
                 text = text.replace(hunk.old, () => hunk.new)
               }
-              return { path: file.path, text }
+              return { path: file.path, original, text }
             }),
           )
-          const written = await Promise.all(
-            prepared.map(async ({ path, text }) => ({
-              path,
-              ...(await write(t.workspace, path, text)),
-            })),
-          )
+          signal.throwIfAborted()
+          const committed: Array<{ path: string; original: string }> = []
+          const written = []
+          try {
+            for (const item of prepared) {
+              signal.throwIfAborted()
+              const res = await write(t.workspace, item.path, item.text)
+              committed.push({ path: item.path, original: item.original })
+              written.push({ path: item.path, ...res })
+            }
+          } catch (error) {
+            for (const prev of committed.reverse()) {
+              await write(t.workspace, prev.path, prev.original).catch(() => {})
+            }
+            throw error
+          }
           return { files: written }
         }
         if (!a.path) throw Error('Provide path or files')
         const hunks = a.edits ?? (a.old !== undefined && a.new !== undefined ? [{ old: a.old, new: a.new }] : [])
         if (!hunks.length) throw Error('Provide old/new or edits')
-        let text = await read(t.workspace, a.path)
+        let text = await read(t.workspace, a.path, signal)
         signal.throwIfAborted()
         for (const hunk of hunks) {
           if (
