@@ -82,6 +82,8 @@ scv-withgemini gmail-status
 
 **알림 메일 관리 권장 사항:** Gemini Agent가 알림 메일을 매번 삭제하면 삭제 권한을 승인하는 동안 작업이 지연될 수 있습니다. 승인 대기를 피하려면 Agent가 작업 조회에 성공한 뒤 확인한 알림에만 `SCV-Gemini` 라벨을 붙이고, 라벨 적용 후 삭제 대신 보관처리하도록 설정하세요. 가끔 사용자가 직접 Gmail에서 이 라벨을 열어 더 이상 필요하지 않은 알림만 골라 일괄 삭제하는 것을 권장합니다.
 
+**Gmail 알림 지연 참고:** Google 측 Gmail 트리거 주기 특성상 단일 알림 수신은 약 2분여 소요되며, 반복적인 연속 작업에서는 약 15분 주기로 체크되어 실시간 hook 수준의 즉각 반응 메리트는 사라진 상태입니다. 즉각적인 응답이 필요할 때는 Gemini 채팅에서 직접 `get_assignment` 호출을 요청하세요.
+
 3. Gemini에 `gemini-workspace`의 `get_assignment` 호출을 요청해 연결을 확인합니다(대기 작업이 없으면 `{"task":null}` 반환).
 4. 고정 주소는 OAuth 상태를 `oauth.json`에 보관합니다. 연결 후 `GEMINI_LOCK_REGISTRATION=1`을 설정하고 재시작하면 추가 등록을 차단합니다. (고정 도메인 없이 Quick Tunnel을 쓰려면 `GEMINI_PUBLIC_ORIGIN` 없이 `cloudflared`만 설치해 실행할 수 있으나, 재시작마다 주소가 바뀝니다.)
 
