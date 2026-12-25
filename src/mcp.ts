@@ -739,14 +739,64 @@ export function remote(
   if (options.allowChecks) {
     claimed(
       'run_check',
-      'Run a pre-registered workspace check (edit tasks only, opt-in via GEMINI_ALLOW_CHECKS).',
-      { name: str },
+      'Run one pre-registered check (name) or multiple checks in parallel (names) for an edit task (opt-in via GEMINI_ALLOW_CHECKS).',
+      {
+        name: str.optional(),
+        names: z.array(str).min(1).max(10).optional(),
+      },
       async (t, a, signal) => {
         if (t.kind !== 'edit') throw Error('Read only')
-        const check = await retryBusy(() => tasks.getCheck(t.workspace, a.name), signal)
-        if (!check) throw Error('Unknown check: ' + a.name)
-        const outcome = await execute(t, signal, check.argv, check.timeout_secs, 'check ' + a.name)
-        return { name: a.name, ...outcome }
+        const listNames = a.names ?? (a.name ? [a.name] : [])
+        if (!listNames.length) throw Error('Provide name or names')
+        if (listNames.length === 1 && !a.names) {
+          const single = listNames[0]
+          const check = await retryBusy(() => tasks.getCheck(t.workspace, single), signal)
+          if (!check) throw Error('Unknown check: ' + single)
+          const outcome = await execute(t, signal, check.argv, check.timeout_secs, 'check ' + single)
+          return { name: single, ...outcome }
+        }
+        const checks = await Promise.all(
+          listNames.map(async (n) => {
+            const check = await retryBusy(() => tasks.getCheck(t.workspace, n), signal)
+            if (!check) throw Error('Unknown check: ' + n)
+            return { name: n, check }
+          }),
+        )
+        if (active.has(t.id)) throw Error('A command is still running')
+        active.add(t.id)
+        const controller = new AbortController()
+        const signals = [signal, controller.signal]
+        const poll = setInterval(() => {
+          try {
+            if (tasks.status(t.id).state !== 'accepted') controller.abort()
+          } catch (error) {
+            if ((error as { errcode?: number }).errcode === 5) return
+            controller.abort(error)
+          }
+        }, 100)
+        try {
+          const combined = AbortSignal.any(signals)
+          const results = await Promise.all(
+            checks.map(async ({ name, check }) => ({
+              name,
+              ...(await runExec(
+                t.workspace,
+                check.argv[0],
+                check.argv.slice(1),
+                check.timeout_secs,
+                combined,
+              )),
+            })),
+          )
+          const summary = results.map((r) => `${r.name}=${r.exit_code}`).join(',')
+          return {
+            results,
+            ...(await retryBusy(() => tasks.deliverUpdates(t.id, `checks ${summary}`, combined))),
+          }
+        } finally {
+          clearInterval(poll)
+          active.delete(t.id)
+        }
       },
     )
   }
@@ -775,9 +825,9 @@ export function remote(
   )
   claimed(
     'edit_file',
-    'Replace one unique string (old/new) or multiple unique hunks (edits) atomically in one call.',
+    'Replace one unique string (path+old/new), multiple unique hunks in one file (path+edits), or multiple files atomically (files) in one call.',
     {
-      path: str,
+      path: str.optional(),
       old: str.optional(),
       new: z.string().optional(),
       edits: z
@@ -785,9 +835,47 @@ export function remote(
         .min(1)
         .max(50)
         .optional(),
+      files: z
+        .array(
+          z.strictObject({
+            path: str,
+            edits: z
+              .array(z.strictObject({ old: str, new: z.string() }))
+              .min(1)
+              .max(50),
+          }),
+        )
+        .min(1)
+        .max(20)
+        .optional(),
     },
     async (t, a, signal) => {
       if (t.kind !== 'edit') throw Error('Read only')
+      if (a.files) {
+        const prepared = await Promise.all(
+          a.files.map(async (file) => {
+            let text = await read(t.workspace, file.path)
+            signal.throwIfAborted()
+            for (const hunk of file.edits) {
+              if (
+                !text.includes(hunk.old) ||
+                text.indexOf(hunk.old) !== text.lastIndexOf(hunk.old)
+              )
+                throw Error(`Expected one match in ${file.path}`)
+              text = text.replace(hunk.old, () => hunk.new)
+            }
+            return { path: file.path, text }
+          }),
+        )
+        const written = await Promise.all(
+          prepared.map(async ({ path, text }) => ({
+            path,
+            ...(await write(t.workspace, path, text)),
+          })),
+        )
+        return { files: written }
+      }
+      if (!a.path) throw Error('Provide path or files')
       const hunks = a.edits ?? (a.old !== undefined && a.new !== undefined ? [{ old: a.old, new: a.new }] : [])
       if (!hunks.length) throw Error('Provide old/new or edits')
       let text = await read(t.workspace, a.path)

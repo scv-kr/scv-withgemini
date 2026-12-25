@@ -870,6 +870,29 @@ test('read_files returns inclusive UTF-8 line ranges from a large file', async t
   assert.deepEqual(batch.results[1].data.files, [{ path: 'sample.ts', count: 1 }])
   assert.equal(batch.results[2].data.content, 'export function alpha() {\n  return 1\n}\n')
   assert.equal(batch.results[3].data.symbols.length, 2)
+
+  await agent.call('edit_file', {
+    task_id: editTask,
+    files: [
+      { path: 'a.txt', edits: [{ old: 'a2', new: 'A2' }] },
+      { path: 'b.txt', edits: [{ old: 'b1', new: 'B1' }] },
+    ],
+  })
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A1\nA2\nA3\n')
+  assert.equal(readFileSync(join(dir, 'b.txt'), 'utf8'), 'B1\nb2\nb3\n')
+
+  tasks.setCheck(dir, 'c1', [process.execPath, '-e', 'console.log("ok1")'], 10)
+  tasks.setCheck(dir, 'c2', [process.execPath, '-e', 'console.log("ok2")'], 10)
+  const checkAgent = await connect(t, remote(tasks, { allowChecks: true }))
+  const multiChecks = await checkAgent.call('run_check', {
+    task_id: editTask,
+    names: ['c1', 'c2'],
+  })
+  assert.equal(multiChecks.results.length, 2)
+  assert.equal(multiChecks.results[0].exit_code, 0)
+  assert.match(multiChecks.results[0].stdout, /ok1/)
+  assert.equal(multiChecks.results[1].exit_code, 0)
+  assert.match(multiChecks.results[1].stdout, /ok2/)
 })
 
 test('large diff pages reconstruct Git output and detect changes between pages', async t => {
