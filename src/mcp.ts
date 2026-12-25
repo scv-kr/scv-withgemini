@@ -367,7 +367,11 @@ const secretPatterns: Array<[RegExp, string]> = [
   [/(\bAuthorization\s*:\s*Bearer\s+)[^\s"'`]+/gi, '$1[REDACTED]'],
 ]
 
+const secretHintRe =
+  /PRIVATE KEY|AIza|gh[pousr]_|github_pat_|sk-|AKIA|xox[baprs]-|ya29\.|Bearer\s/i
+
 export function redactSecrets(text: string): string {
+  if (!secretHintRe.test(text)) return text
   let out = text
   for (const [pattern, replacement] of secretPatterns) {
     out = out.replace(pattern, replacement)

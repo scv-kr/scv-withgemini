@@ -650,6 +650,17 @@ async function scanText(
   if (Array.isArray(chunks) && chunks.length === 1) {
     signal?.throwIfAborted()
     const buf = chunks[0]
+    if (
+      !regex &&
+      query &&
+      buf.length >= 2 &&
+      !(buf[0] === 0xff && buf[1] === 0xfe) &&
+      !(buf[0] === 0xfe && buf[1] === 0xff) &&
+      !buf.includes(0) &&
+      !buf.includes(query, 0, 'utf8')
+    ) {
+      return { matches: [], more: false, skipped: 0 }
+    }
     const dec = searchDecoder(buf, true)
     const text = dec.decode(buf)
     if (text.includes('\0')) return null
@@ -933,16 +944,8 @@ export async function runExec(
   }
 }
 
-const symbolPatterns = [
-  /^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|type|interface|enum)\s+\w+/,
-  /^\s*(?:async\s+)?function\s+\w+/,
-  /^\s*(?:abstract\s+)?class\s+\w+/,
-  /^\s*(?:async\s+)?def\s+\w+/,
-  /^\s*func\s+(?:\([^)]*\)\s*)?\w+/,
-  /^\s*(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+\w+/,
-  /^\s*type\s+\w+\s+(?:struct|interface)\b/,
-  /^#{1,3}\s+\S/,
-]
+const combinedSymbolRe =
+  /^(?:\s*(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|type|interface|enum)|(?:async\s+)?function|(?:abstract\s+)?class|(?:async\s+)?def|func\s+(?:\([^)]*\)\s*)?|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)|type\s+\w+\s+(?:struct|interface)\b)\s*\w+|#{1,3}\s+\S)/
 
 export async function outlineFile(
   root: string,
@@ -957,7 +960,7 @@ export async function outlineFile(
   let truncated = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (symbolPatterns.some((re) => re.test(line))) {
+    if (combinedSymbolRe.test(line)) {
       if (symbols.length >= maxSymbols) {
         truncated = true
         break
