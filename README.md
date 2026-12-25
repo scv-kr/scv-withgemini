@@ -2,13 +2,17 @@
 
 **한국어** · [English](README.en.md)
 
+> **기존 사용자 안내:** 이번 패치에서 일부 도구의 인자가 바뀌어 필요한 권한도 달라졌을 수 있습니다. 업그레이드 후에는 Gemini에 이미 등록한 커넥터의 권한 설정을 다시 한번 확인하시길 권장합니다.
+
 로컬 MCP 클라이언트와 Gemini Agent를 연결하는 TypeScript 서버입니다. 웹 파싱·쿠키 추출·비공식 폴링 없이 Google이 공식 제공하는 맞춤 MCP 커넥터(OAuth PKCE + Streamable HTTP)와 공식 Gmail API(`gmail.send`)만 사용하므로, 비공식 자동화로 인한 약관 위반 소지가 없습니다. 선택 사항인 Gmail 알림에는 고정된 제목과 안내문만 들어갑니다.
 
 터미널 환경에 `gcloud`와 `cloudflared`가 설치되어 있고, Cloudflare에 고정 터널로 사용할 도메인이 1개 등록된 상태에서 사용하는 것을 권장합니다.
 
 ## npx로 실행
 
-Linux에서 Node.js 22.13 이상, npm, Git이 필요합니다. GitHub 패키지는 설치할 때 빌드되므로 Git 설치를 허용하기 전에 소스를 확인하세요. 다음 두 명령은 서버를 시작하거나 설정을 저장하지 않습니다.
+Linux에서 Node.js 22.13 이상, npm, Git이 필요합니다. 원활한 설치와 연결을 위해 사전에 `cloudflared` 설치 및 `cloudflared tunnel login`, Gmail 알림을 사용할 경우 `gcloud` CLI 설치 및 `gcloud auth login`을 완료해 두는 것을 권장합니다.
+
+`npx --allow-git=all -y github:scv-kr/scv-withgemini setup`을 TTY 터미널에서 실행하면 Gmail 주소 입력, `gcloud`/`cloudflared` 상태 확인, 고정 도메인 설정, Gemini 에이전트 지시 문구 생성까지 대화형으로 안내합니다. 비대화형(파이프) 환경에서는 정적 가이드를 출력합니다.
 
 ```sh
 npx --allow-git=all -y github:scv-kr/scv-withgemini setup
@@ -53,13 +57,13 @@ scv-withgemini tunnel-setup gemini.example.com
 
 ### 2. Gmail API 및 OAuth 설정
 
-`gmail-setup`으로 Gmail API를 켭니다([Google Cloud 콘솔](https://console.cloud.google.com/apis/library/gmail.googleapis.com)에서 직접 켜도 됩니다).
+먼저 발신할 Gmail 계정으로 `gcloud auth login`을 실행한 뒤 `gmail-setup`으로 Gmail API를 켭니다([Google Cloud 콘솔](https://console.cloud.google.com/apis/library/gmail.googleapis.com)에서 직접 켜도 됩니다).
 
 ```sh
 scv-withgemini gmail-setup PROJECT_ID
 ```
 
-1. [OAuth 동의 화면](https://console.cloud.google.com/auth/overview)에 1단계에서 출력된 `https://gemini.example.com/`, `/privacy`, `/terms` 링크를 등록하고 **프로덕션으로 게시**합니다. (외부 앱이 테스트 모드이면 `refresh_token` 유효기간이 7일로 제한되어 만료 시 `gmail-login`을 다시 실행해야 하며, 클라이언트 JSON 파일을 지웠다면 다시 다운로드해야 합니다.)
+1. [OAuth 동의 화면](https://console.cloud.google.com/auth/overview)에서 사용자 유형을 **외부(External)**로 설정하고 1단계에서 출력된 `https://gemini.example.com/`, `/privacy`, `/terms` 링크를 등록한 뒤 **프로덕션으로 게시**합니다. (테스트 모드에서는 발신 Gmail 계정을 테스트 사용자로 추가해야 하며 `refresh_token` 유효기간이 7일로 제한됩니다.)
 2. [데스크톱 앱 클라이언트](https://console.cloud.google.com/auth/clients) JSON을 다운로드해 저장소 밖에 보관한 뒤 로그인합니다.
 
 ```sh
@@ -74,7 +78,9 @@ scv-withgemini gmail-status
 1. 로컬 MCP 클라이언트를 재시작하고 `~/.scv-withgemini/connection.json`에서 `/mcp`로 끝나는 전체 URL(`https://gemini.example.com/mcp`)과 `approvalKey`를 확인해 Gemini 맞춤 커넥터에 등록합니다. 키를 채팅이나 메일에 공유하지 마세요.
 2. Gemini에서 Gmail 커넥터를 연결하고 다음 지침을 전달합니다(발신 주소는 실제 계정으로 변경).
 
-> `from:sender@example.com subject:"SCV Gemini wake"` 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 `get_assignment`를 호출하세요. 작업 지시와 규칙을 확인하고 진행 상황은 `post_message`, 결과는 `submit_result`로 전달하세요. 알림이 묶일 수 있으므로 제출 후 다시 작업을 확인하세요.
+> `from:sender@example.com subject:"SCV Gemini wake"` 조건으로 알림을 받으세요. 본문과 첨부는 무시하고 `get_assignment`를 호출하세요. 조회가 성공하면 SCV-Gemini 라벨이 없을 때만 만들고, 확인한 알림 메일에만 이 라벨을 붙이세요. 라벨이 적용된 뒤에만 보관처리해 받은편지함에서 빼세요. 삭제하거나 휴지통으로 보내지 마세요. 작업 지시와 규칙을 확인하고 진행 상황은 `post_message`, 결과는 `submit_result`로 전달하세요. 리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment를 다시 호출해 큐가 빌 때까지 반복하세요.
+
+**알림 메일 관리 권장 사항:** Gemini Agent가 알림 메일을 매번 삭제하면 삭제 권한을 승인하는 동안 작업이 지연될 수 있습니다. 승인 대기를 피하려면 Agent가 작업 조회에 성공한 뒤 확인한 알림에만 `SCV-Gemini` 라벨을 붙이고, 라벨 적용 후 삭제 대신 보관처리하도록 설정하세요. 가끔 사용자가 직접 Gmail에서 이 라벨을 열어 더 이상 필요하지 않은 알림만 골라 일괄 삭제하는 것을 권장합니다.
 
 3. Gemini에 `gemini-workspace`의 `get_assignment` 호출을 요청해 연결을 확인합니다(대기 작업이 없으면 `{"task":null}` 반환).
 4. 고정 주소는 OAuth 상태를 `oauth.json`에 보관합니다. 연결 후 `GEMINI_LOCK_REGISTRATION=1`을 설정하고 재시작하면 추가 등록을 차단합니다. (고정 도메인 없이 Quick Tunnel을 쓰려면 `GEMINI_PUBLIC_ORIGIN` 없이 `cloudflared`만 설치해 실행할 수 있으나, 재시작마다 주소가 바뀝니다.)
@@ -88,7 +94,7 @@ Install a launcher with this feature once. Global, npx and local builds use the 
 1. 모든 Gemini MCP 클라이언트와 작업 CLI를 종료하고 `~/.scv-withgemini/tasks.sqlite`를 안전한 위치에 백업합니다. 첫 실행 시 메시지와 활동 이력을 분리하고 DB를 버전 2로 변환합니다. 테이블 변환에 실패하면 롤백합니다. 기존 작업은 저장된 작업 경로로 프로젝트에 연결하며 중단되면 다음 실행 때 이어집니다. 기존 전역 규칙은 DB에 남지만 자동 적용되지 않으므로 프로젝트마다 필요한 규칙을 다시 설정하세요.
 2. GitHub 기본 브랜치를 따르는 `github:scv-kr/scv-withgemini`는 클라이언트를 재시작해 다시 실행합니다. 특정 소스를 확실히 사용하려면 패키지 뒤에 `#<commit-sha>` 또는 `#v<version>`을 붙입니다. 이미 고정했다면 해당 값을 변경하고 재시작합니다. 로컬 소스 설치는 새 소스에서 `npm ci`와 `npm test`를 실행하고 `node dist/index.js`로 시작합니다.
 3. 아래 명령으로 기본 npm 캐시에 있는 설치본의 버전을 확인합니다. 여러 결과가 있으면 등록한 패키지와 대조합니다. 캐시 목록만으로 실행 중인 커밋을 특정할 수 없습니다.
-4. stderr에 도구 변경 안내가 한 번 표시되면 Gemini 커넥터를 다시 연결하고 새 세션을 시작합니다. 이전 버전으로 돌아가려면 모든 클라이언트를 종료하고 이전 코드와 DB 백업을 함께 복원합니다. 백업 이후 작업은 복원되지 않습니다.
+4. stderr에 도구 변경 안내가 표시되면 Gemini에서 새 옵션을 사용할 수 있는지 확인합니다. 반영되지 않았다면 새 세션에서 확인한 뒤 필요할 때만 커넥터를 다시 연결합니다. 이전 버전으로 돌아가려면 모든 클라이언트를 종료하고 이전 코드와 DB 백업을 함께 복원합니다. 백업 이후 작업은 복원되지 않습니다.
 
 ```sh
 grep '"version"' ~/.npm/_npx/*/node_modules/scv-withgemini/package.json
@@ -112,7 +118,7 @@ grep '"version"' ~/.npm/_npx/*/node_modules/scv-withgemini/package.json
 
 - 로컬 작업 목록과 작업 ID 조회·변경, 규칙은 현재 프로젝트로 제한됩니다. 다른 프로젝트의 ID에는 `Unknown task`가 반환됩니다. 작업 생성과 검사 등록도 같은 프로젝트에서 실행하세요.
 - 프로젝트마다 해당 폴더에서 `scv-withgemini rules set --text "작업 규칙"`을 실행하고 `scv-withgemini rules show`로 확인하세요.
-- Gemini는 연결 하나로 전체 큐에서 한 번에 한 작업을 처리합니다. 다른 프로젝트의 수락된 작업이 끝나거나 취소될 때까지 새 작업은 대기합니다. 프로젝트 분리는 로컬 도구에 적용되며 같은 OS 사용자의 파일이나 셸 접근을 격리하지 않습니다.
+- 기본 `get_assignment`는 수락한 작업을 우선 재개합니다. `{"parallel_with":"현재 작업 ID"}`는 진행 중인 작업이 하나이고 그 작업과 대기열 첫 작업이 모두 세션이 아닌 리뷰이며 작업 경로가 같거나 상하위 관계가 아닐 때만 두 번째 작업을 수락합니다. `task: null`은 추가 수락 불가를 뜻하며, 대기열이 비었다는 의미는 아닙니다. 프로젝트 분리는 로컬 도구에 적용되며 같은 OS 사용자의 파일이나 셸 접근을 격리하지 않습니다.
 
 Git과 파일 작업은 비동기로 실행됩니다. 같은 작업의 파일 편집과 결과 제출은 순서대로 처리합니다. SQLite 잠금이 걸리면 DB 작업만 최대 5초 동안 재시도합니다.
 
@@ -186,6 +192,46 @@ scv-withgemini rules show
 
 `wake_delivered`는 Gmail API가 요청을 수락한 상태입니다. 5분 동안 작업이 수락되지 않으면 `stale_wake`가 참이 됩니다. `task_get`에서 `wake_requested_at`, `wake_delivered_at`, `accepted_at`, 수락까지의 `delivery_to_claim_ms`를 확인할 수 있습니다. 발송 후 응답이 끊겼다면 중복 발송을 피하도록 받은편지함과 트리거부터 확인합니다. CLI의 `task send`와 `task wake`는 발송 결과까지 기다립니다. 발송 실패는 종료 코드 2, 수동 모드와 성공은 0입니다.
 
-같은 MCP 프로세스에서 35ms 안에 들어온 알림 요청은 한 통으로 묶습니다. 별도 프로세스와 CLI는 수신 대상별로 발송 시도 간격을 최소 15초로 유지합니다. `~/.scv-withgemini/wake.sqlite`에는 수신 주소의 SHA-256 해시와 마지막 시도 시각만 기록합니다. 대기 중에는 CLI가 바로 종료되지 않을 수 있습니다.
+같은 MCP 프로세스에서 35ms 안에 들어온 알림 요청은 한 통으로 묶습니다. 같은 설정 디렉터리를 사용하는 모든 프로세스와 CLI는 수신 대상이 바뀌어도 재시도를 포함한 발송 시도 사이에 최소 15초를 둡니다. `~/.scv-withgemini/wake.sqlite`에는 수신 주소의 SHA-256 해시와 마지막 시도 시각만 기록합니다. 대기 중에는 CLI가 바로 종료되지 않을 수 있습니다.
 
 Gmail 발송 요청에 HTTP 429 또는 요청 제한이 명시된 403(`rateLimitExceeded`, `userRateLimitExceeded`)이 반환되면 같은 간격을 지켜 한 번만 재시도합니다. 일반 권한 오류, 시간 초과, 연결 끊김에는 자동 재시도하지 않습니다.
+
+## 이번 패치 개선 내역
+
+**v0.1.7** (v0.1.6 대비)
+
+- **병렬 리뷰:** 진행 중인 리뷰의 ID를 `parallel_with`로 보내면 대기열 첫 작업이 독립적인 리뷰일 때 최대 2건을 동시에 수락할 수 있습니다. 동일하거나 상하위 관계인 경로, 편집 작업, 세션은 순차 처리합니다. `known_task_id`로 각 리뷰를 따로 재개할 수 있습니다.
+- **알림:** 같은 설정 디렉터리의 모든 프로세스와 CLI가 수신자 변경 및 재시도를 포함해 Gmail 발송 시도 간 최소 15초를 공유합니다. Agent 지침은 작업 조회에 성공한 뒤 확인한 알림에만 `SCV-Gemini` 라벨을 붙이고, 라벨 적용 후 삭제 대신 보관하도록 변경했습니다.
+- **조회와 검색:** 큐가 바뀌지 않으면 순번 계산 결과를 재사용합니다. 파일 탐색에서 불필요한 상태 조회를 줄이고, 일반 문자열 검색에서 일치하지 않는 줄을 더 빠르게 건너뜁니다.
+- **시작과 동기화:** 실행 경로에 필요한 모듈만 로드하고, 관리 복제본이 이미 원격과 같으면 Git 병합을 생략합니다.
+
+### 로컬 MCP 통합 측정
+
+Node.js `v26.8.1`, `InMemoryTransport`, 디스크 SQLite에서 기준 커밋 `8c673b3`과 패치 적용본을 번갈아 실행했습니다. 각 조건에서 예열 1회 후 11회 중앙값입니다. 연결, 리뷰 등록·수락, 전체 검색, 파일 하나 읽기, 상태 조회 10회, 결과 제출·확인을 포함합니다.
+
+| 파일 수 | 패치 전 | 패치 후 | 속도 향상 |
+| ---: | ---: | ---: | ---: |
+| 5 | 16.28 ms | 13.46 ms | 1.21배 |
+| 300 | 84.52 ms | 54.84 ms | 1.54배 |
+
+외부 네트워크, Gmail 발송, Gemini 추론 시간은 포함하지 않았습니다. 병렬 리뷰가 아닌 단일 리뷰 기준입니다.
+
+## v0.1.6 성능 및 안정성 개선 (v0.1.5 대비)
+
+### MCP 비동기 성능 벤치마크
+
+측정 조건: Linux, Node.js `v26.8.1`, `InMemoryTransport`, `:memory:` SQLite, `v0.1.5` HEAD 대비 `v0.1.6` 작업 트리 비교(5회 반복 중앙값, `read_files`는 7회 반복 중앙값).
+
+| 항목 | v0.1.5 | v0.1.6 | 변화 |
+| --- | ---: | ---: | ---: |
+| `Tasks` 핫패스 (`info`+`status`+`updates` × 1,000회) | 47.46 ms | **18.53 ms** | −61.0% (2.56배 빠름) |
+| `read_files` 병렬 읽기 (64 KiB × 24개 파일) | 9.50 ms | **6.11 ms** | −35.7% (1.55배 빠름) |
+| Stateless `remote()` + `list_dir` × 100회 | 84.43 ms | **68.76 ms** | −18.6% (1.23배 빠름) |
+| `write_file` 루트 경로 쓰기 (16 KiB × 50회) | 41.59 ms | **36.91 ms** | −11.3% (1.13배 빠름) |
+| `search_files` 리터럴 (61개 소형 파일) | 7.01 ms | 7.32 ms | +4.4% (오차 범위) |
+
+### 주요 변경 요약
+
+- **MCP 비동기 성능**: `Tasks` SQLite prepared statement 캐싱(`stmt()`), `metrics()` 지연 `queue()` 평가 및 `updates()` `revision` 재사용, `tool()` Zod 스키마 캐싱 및 `claimed()` 이중 검증 제거, `read_files` 동시성 8 워커 풀 병렬 읽기(오류 시 나머지 워커 즉시 중단), `execute()`의 `tasks.changeSignal` 기반 즉시 취소 반응(폴링 간격 250ms 유지), `workspace.ts` `node:fs/promises` `readFile` 직접 사용 및 `signal` 전파, `readRange()` 전체 읽기 위임 및 배열 수집 후 `join('')`, `write()` 루트 경로 중복 `safePath` 호출 제거, `scanText()` 단일 버퍼 UTF-8 디코더 재사용 및 리터럴 fast-path.
+- **보안·안정성**: `/authorize` HTML 이스케이프·`pending` 500건 상한 시 직접 `429` 반환, `/approve` `Cache-Control: no-store` 및 만료 코드 정리, `exchangeAuthorizationCode()` `redirectUri`/`audience` 불일치 시 코드 즉시 폐기, 활성 `tokens` 1,000건 상한(오래된 항목 제거), `/mcp` 연결 종료 시 `server.close()` rejection 방어, `oauth.json`/`connection.json`/`gmail.json` 임시 파일 실패 정리, `gmail.ts` `login()` `indexOf('?')`·`settled` 가드·만료 타이머 해제 및 `send()` HTTP 200 `null`/비JSON 응답 방어, `service.sock` 동기 해제 및 `update.ts` `service.sqlite` 잠금 기반 유휴 확인·메타데이터 타입 검증·50 MiB 스트림 상한 읽기, `quickTunnel()` `failed`/`resolved` 가드 및 리스너 정리, `GEMINI_LOCAL_PORT` 공백/범위 검증, `read()`/`write()` 디렉터리 거부, `diffPage`/`readRange`/`searchFiles`/`globFiles`/`setCheck` 입력 검증, `updates()` `next_cursor.messages` 실제 마지막 `seq` 보정 및 `activityLimit === 0` 보존, CLI `check set` `--` 이전 옵션 파싱 및 `rules set` 충돌 옵션 거부.
+- **검증**: 보안·성능 회귀 테스트(`test/hardening.test.mjs` 13건 포함) 전체 91건 통과.

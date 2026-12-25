@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { DatabaseSync } from 'node:sqlite'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { lstat } from 'node:fs/promises'
 import { isManagedClone, projectRoot, serialized, syncClone, workspace } from './workspace.js'
 
-export const toolRevision = 5
+export const toolRevision = 6
 const now = () => new Date(Date.now()).toISOString()
 export const terminal = (state: string) =>
   ['completed', 'failed', 'cancelled'].includes(state)
@@ -78,6 +78,15 @@ export async function retryBusy<T>(run: () => T, signal?: AbortSignal): Promise<
 
 export class Tasks {
   private db: DatabaseSync
+  private stmts = new Map<string, StatementSync>()
+  private stmt(sql: string) {
+    let s = this.stmts.get(sql)
+    if (!s) {
+      s = this.db.prepare(sql)
+      this.stmts.set(sql, s)
+    }
+    return s
+  }
   constructor(
     file: string,
     private notify?: Notify,
@@ -153,7 +162,8 @@ export class Tasks {
         job.managed = true
       this.write(job, true)
       for (const m of messages) this.insertMessage(job.id, m)
-      for (const line of activity) this.append(job.id, line)
+      let offset = 0
+      for (const line of activity) offset = this.append(job.id, line, offset)
     }
     this.db.exec(`
       CREATE INDEX owner_messages ON task_messages(task,seq)
@@ -165,7 +175,7 @@ export class Tasks {
     this.db.prepare('INSERT INTO tool_revision VALUES (?)').run(legacy ? 0 : toolRevision)
   }
   toolsChanged() {
-    return this.db.prepare('UPDATE tool_revision SET revision=? WHERE revision<?')
+    return this.stmt('UPDATE tool_revision SET revision=? WHERE revision<?')
       .run(toolRevision, toolRevision).changes > 0
   }
   private revisions = new WeakMap<Job, number>()
@@ -174,7 +184,7 @@ export class Tasks {
     return this.changes.signal
   }
   dataVersion() {
-    return this.db.prepare('PRAGMA data_version').get()!.data_version
+    return this.stmt('PRAGMA data_version').get()!.data_version
   }
   private written = false
   private transaction<T>(run: () => T, write = true): T {
@@ -194,6 +204,7 @@ export class Tasks {
     }
   }
   private write(t: Job, legacy = false) {
+    this.cachedQueue = undefined
     this.written = true
     const {
       id,
@@ -224,25 +235,30 @@ export class Tasks {
         .run(JSON.stringify(t), state, JSON.stringify(summary), id)
       return
     }
-    this.db
-      .prepare(
-        `INSERT INTO tasks(id,data,state,summary,project) VALUES(?,?,?,?,?)
+    this.stmt(
+      `INSERT INTO tasks(id,data,state,summary,project) VALUES(?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET data=excluded.data,state=excluded.state,summary=excluded.summary`,
-      )
-      .run(id, JSON.stringify(t), state, JSON.stringify(summary), this.project ?? null)
+    ).run(id, JSON.stringify(t), state, JSON.stringify(summary), this.project ?? null)
   }
+  private cachedQueue?: { version: ReturnType<Tasks['dataVersion']>; busy: boolean; positions: Map<string, number> }
   private queue() {
-    const rows = this.db.prepare(`
-      SELECT id,state FROM tasks WHERE (state NOT IN (${closed}))=1
-      ORDER BY (state='accepted') DESC, rowid`).all()
-    return {
-      busy: rows[0]?.state === 'accepted',
-      positions: new Map(rows.map((row, index) => [String(row.id), index + 1])),
-    }
+    const version = this.dataVersion()
+    if (this.cachedQueue && this.cachedQueue.version === version) return this.cachedQueue
+    const row = this.stmt(`
+      SELECT json_group_array(id) FILTER (WHERE state='accepted') AS accepted,
+             json_group_array(id) FILTER (WHERE state!='accepted') AS waiting
+      FROM (SELECT id,state FROM tasks WHERE (state NOT IN (${closed}))=1 ORDER BY rowid)
+    `).get()!
+    const positions = new Map<string, number>()
+    for (const id of JSON.parse(String(row.accepted))) positions.set(id, positions.size + 1)
+    const busy = positions.size > 0
+    for (const id of JSON.parse(String(row.waiting))) positions.set(id, positions.size + 1)
+    return this.cachedQueue = { version, busy, positions }
   }
-  metrics(t: Job, queue = this.queue()) {
+  metrics(t: Job, queue?: ReturnType<Tasks['queue']>) {
     if (terminal(t.state) || !t.created_at) return wakeMetrics(t)
-    const queue_position = queue.positions.get(t.id)
+    const active = queue ?? this.queue()
+    const queue_position = active.positions.get(t.id)
     const seconds = (date: string) => Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 1000))
     if (t.state === 'accepted') {
       const idle_secs = seconds(t.updated_at)
@@ -252,11 +268,10 @@ export class Tasks {
       ...wakeMetrics(t),
       queue_position,
       waiting_secs: seconds(t.created_at),
-      waiting_reason: queue.busy ? 'assistant_busy' : queue_position === 1 ? 'awaiting_claim' : 'queued',
+      waiting_reason: active.busy ? 'assistant_busy' : queue_position === 1 ? 'awaiting_claim' : 'queued',
     }
   }
   list(state?: string, limit = 0, summary = false) {
-    const queue = this.queue()
     const group = state === 'active' || state === 'terminal'
     const where = group
       ? `WHERE (state NOT IN (${closed}))=${state === 'active' ? 1 : 0}`
@@ -269,31 +284,35 @@ export class Tasks {
       : `data AS value,
       (SELECT json_group_array(json(data) ORDER BY seq) FROM task_messages WHERE task=tasks.id) AS messages,
       (SELECT json_group_array(line ORDER BY end_byte) FROM task_activity WHERE task=tasks.id) AS activity`
-    return this.db
-      .prepare(
-        `SELECT ${fields} FROM tasks ${where} ${scope} ORDER BY rowid DESC LIMIT ?`,
-      )
-      .all(
+    const rows = this.stmt(
+      `SELECT ${fields} FROM tasks ${where} ${scope} ORDER BY rowid DESC LIMIT ?`,
+    ).all(
         ...(state && !group ? [state] : []),
         ...(this.project ? [this.project] : []),
         limit > 0 && Number.isSafeInteger(limit) ? limit : -1,
       )
       .reverse()
-      .map((row) => {
-        const value = JSON.parse(String(row.value))
-        Object.assign(value, this.metrics(value, queue))
-        return summary
-          ? value
-          : {
-              ...value,
-              messages: JSON.parse(String(row.messages)),
-              activity: JSON.parse(String(row.activity)),
-            }
-      })
+    const items = rows.map((row) => ({
+      row,
+      value: JSON.parse(String(row.value)),
+    }))
+    const queue = items.some(({ value }) => !terminal(value.state))
+      ? this.queue()
+      : undefined
+    return items.map(({ row, value }) => {
+      Object.assign(value, this.metrics(value, queue))
+      return summary
+        ? value
+        : {
+            ...value,
+            messages: JSON.parse(String(row.messages)),
+            activity: JSON.parse(String(row.activity)),
+          }
+    })
   }
   private taskRow(fields: string, id: string) {
     const scope = this.project ? ' AND project=?' : ''
-    const row = this.db.prepare(`SELECT ${fields} FROM tasks WHERE id=?${scope}`)
+    const row = this.stmt(`SELECT ${fields} FROM tasks WHERE id=?${scope}`)
       .get(id, ...(this.project ? [this.project] : []))
     if (!row) throw Error('Unknown task')
     return row
@@ -323,15 +342,14 @@ export class Tasks {
     return this.transaction(() => this.full(this.info(id)), false)
   }
   private messages(id: string, start: number, limit = -1): Message[] {
-    return this.db
-      .prepare(
-        'SELECT data FROM task_messages WHERE task=? AND seq>? ORDER BY seq LIMIT ?',
-      )
+    return this.stmt(
+      'SELECT data FROM task_messages WHERE task=? AND seq>? ORDER BY seq LIMIT ?',
+    )
       .all(id, start, limit)
       .map((r) => JSON.parse(String(r.data)))
   }
   private unread(t: Job, limit = 32) {
-    const rows = this.db.prepare(`SELECT data FROM task_messages WHERE task=? AND seq>?
+    const rows = this.stmt(`SELECT data FROM task_messages WHERE task=? AND seq>?
       AND json_extract(data,'$.actor')='owner' ORDER BY seq LIMIT ?`)
       .iterate(t.id, t.seen, limit + 1)
     const messages: Message[] = []
@@ -372,21 +390,18 @@ export class Tasks {
     })
   }
   private lastMessage(id: string) {
-    return Number(this.db.prepare(
+    return Number(this.stmt(
       'SELECT max(seq) AS n FROM task_messages WHERE task=?',
     ).get(id)!.n)
   }
   private lines(id: string, start: number, limit = -1) {
-    return this.db
-      .prepare(
-        'SELECT end_byte,line FROM task_activity WHERE task=? AND end_byte>? ORDER BY end_byte LIMIT ?',
-      )
-      .all(id, start, limit)
+    return this.stmt(
+      'SELECT end_byte,line FROM task_activity WHERE task=? AND end_byte>? ORDER BY end_byte LIMIT ?',
+    ).all(id, start, limit)
   }
   private offset(id: string) {
     return Number(
-      this.db
-        .prepare('SELECT max(end_byte) AS n FROM task_activity WHERE task=?')
+      this.stmt('SELECT max(end_byte) AS n FROM task_activity WHERE task=?')
         .get(id)!.n,
     )
   }
@@ -430,42 +445,48 @@ export class Tasks {
         messages,
         more: more || moreActivity,
         next_cursor: {
-          activity: Number(rows.at(-1)?.end_byte ?? this.offset(id)),
-          messages: after.messages + messages.length,
+          activity:
+            activityLimit === 0
+              ? after.activity
+              : Number(
+                  rows.at(-1)?.end_byte ??
+                    (this.revisions.has(info) ? this.revisions.get(info) : this.offset(id)),
+                ),
+          messages: messages.length ? messages.at(-1)!.seq : after.messages,
         },
       }
     }, false)
   }
-  private append(id: string, line: string) {
-    this.db
-      .prepare('INSERT INTO task_activity VALUES(?,?,?)')
-      .run(id, this.offset(id) + Buffer.byteLength(line) + 1, line)
+  private append(id: string, line: string, offset: number) {
+    const end = offset + Buffer.byteLength(line) + 1
+    this.stmt('INSERT INTO task_activity VALUES(?,?,?)')
+      .run(id, end, line)
+    return end
   }
   private insertMessage(id: string, m: Message) {
-    this.db
-      .prepare('INSERT INTO task_messages VALUES(?,?,?)')
+    this.stmt('INSERT INTO task_messages VALUES(?,?,?)')
       .run(id, m.seq, JSON.stringify(m))
   }
-  private record(t: Job, event: string, note?: string) {
+  private record(t: Job, event: string, note?: string, offset = this.offset(t.id)) {
     t.updated_at = now()
     const line = t.updated_at + ' ' + event
     const { messages, activity, ...data }: Job & Partial<FullJob> = t
     this.write(data)
     if (note) {
       const initial = t.updated_at + ' ' + note
-      this.append(t.id, initial)
+      offset = this.append(t.id, initial, offset)
       activity?.push(initial)
     }
-    this.append(t.id, line)
-    this.revisions.set(t, this.offset(t.id))
+    this.revisions.set(t, this.append(t.id, line, offset))
     activity?.push(line)
     return t
   }
   save(t: Job, event: string) {
     return this.transaction(() => {
-      if (this.revisions.get(t) !== this.offset(t.id))
+      const offset = this.offset(t.id)
+      if (this.revisions.get(t) !== offset)
         throw Error('Task changed. Reload before retrying.')
-      return this.record(t, event)
+      return this.record(t, event, undefined, offset)
     })
   }
   async create(
@@ -580,7 +601,7 @@ export class Tasks {
       const seq = this.lastMessage(t.id) + 1
       const message = { seq, actor, text, at: now() }
       this.insertMessage(t.id, message)
-      this.record(t, actor + ' message')
+      this.record(t, actor + ' message', undefined, this.revisions.get(latest))
       if ('messages' in t && Array.isArray(t.messages)) t.messages.push(message)
       return seq
     })
@@ -592,27 +613,44 @@ export class Tasks {
     t.state = 'cancelled'
     return this.save(t, t.state)
   }
-  private nextJob(): Job | null {
-    const row = this.db.prepare(
+  private nextJob(knownId?: string, parallelWith?: string): Job | null {
+    if (parallelWith) {
+      const active = this.stmt("SELECT data FROM tasks WHERE state='accepted' LIMIT 2").all()
+      if (active.length !== 1) return null
+      const current: Job = JSON.parse(String(active[0].data))
+      if (current.id !== parallelWith || current.kind !== 'review' || current.session) return null
+      const row = this.stmt(
+        `SELECT data FROM tasks WHERE (state NOT IN (${closed}))=1 AND state!='accepted' ORDER BY rowid LIMIT 1`,
+      ).get()
+      if (!row) return null
+      const next: Job = JSON.parse(String(row.data))
+      if (next.kind !== 'review' || next.session) return null
+      const a = current.workspace + sep
+      const b = next.workspace + sep
+      return a.startsWith(b) || b.startsWith(a) ? null : next
+    }
+    const known = knownId && this.stmt("SELECT data FROM tasks WHERE id=? AND state='accepted'").get(knownId)
+    const row = known || this.stmt(
       "SELECT data FROM tasks WHERE state='accepted' ORDER BY rowid LIMIT 1",
-    ).get() ?? this.db.prepare(
+    ).get() || this.stmt(
       `SELECT data FROM tasks WHERE (state NOT IN (${closed}))=1 ORDER BY rowid LIMIT 1`,
     ).get()
     return row ? JSON.parse(String(row.data)) : null
   }
-  async claim(compact = false, knownId?: string, limit = 32, signal?: AbortSignal) {
+  async claim(compact = false, knownId?: string, limit = 32, signal?: AbortSignal, parallelWith?: string) {
     return serialized('gemini:claim', async () => {
-      const candidate = await retryBusy(() => this.nextJob(), signal)
+      const select = () => this.nextJob(knownId, parallelWith)
+      const candidate = await retryBusy(select, signal)
       if (!candidate) return { task: null }
       const note = candidate.managed && candidate.state !== 'accepted'
         ? await syncClone(candidate.workspace, signal)
         : undefined
-      return retryBusy(() => this.accept(candidate, note, compact, knownId, limit), signal)
+      return retryBusy(() => this.accept(candidate, note, compact, knownId, limit, select), signal)
     })
   }
-  private accept(candidate: Job, note: string | undefined, compact: boolean, knownId: string | undefined, limit: number) {
+  private accept(candidate: Job, note: string | undefined, compact: boolean, knownId: string | undefined, limit: number, select: () => Job | null) {
     return this.transaction(() => {
-      const info = this.nextJob()
+      const info = select()
       if (!info || candidate.id !== info.id || candidate.workspace !== info.workspace)
         throw Error('Assignment changed. Call get_assignment again.')
       const resumed = info.state === 'accepted'
@@ -650,7 +688,9 @@ export class Tasks {
   ): CheckDef {
     if (!name.trim() || !argv.length) throw Error('Invalid check definition')
     const ws = workspacePath
-    const timeout_secs = Math.min(Math.max(Math.trunc(timeoutSecs), 1), 3600)
+    const timeout_secs = Number.isFinite(timeoutSecs)
+      ? Math.min(Math.max(Math.trunc(timeoutSecs), 1), 3600)
+      : 120
     this.db
       .prepare(
         'INSERT INTO checks VALUES (?,?,?,?) ON CONFLICT(workspace, name) DO UPDATE SET argv=excluded.argv, timeout_secs=excluded.timeout_secs',
@@ -756,7 +796,7 @@ export class Tasks {
   }
   getRules(id?: string): Rules {
     const project = id ? this.taskRow('project', id).project : this.project
-    const row = this.db.prepare('SELECT text, branch FROM project_rules WHERE project=?')
+    const row = this.stmt('SELECT text, branch FROM project_rules WHERE project=?')
       .get(project ?? '')
     return {
       text: row?.text == null ? null : String(row.text),

@@ -8,7 +8,9 @@ Recommended environment: `gcloud` and `cloudflared` installed in your terminal, 
 
 ## Run with npx
 
-Use Node.js 22.13+, npm and Git on Linux. The GitHub package builds during installation. Review the source before allowing Git installs. These commands print the Korean setup guide and command list without starting a server or saving settings.
+Use Node.js 22.13+, npm and Git on Linux. For smooth setup and pairing, install `cloudflared` and run `cloudflared tunnel login` beforehand; if using Gmail notifications, also install the `gcloud` CLI and run `gcloud auth login`.
+
+Running `npx --allow-git=all -y github:scv-kr/scv-withgemini setup` in a TTY terminal starts an interactive wizard (Gmail address prompt, `gcloud`/`cloudflared` checks, fixed-domain setup, and ready-to-copy Gemini agent instructions). Non-interactive/piped runs print the static Korean setup guide without starting a server or saving settings.
 
 ```sh
 npx --allow-git=all -y github:scv-kr/scv-withgemini setup
@@ -53,13 +55,13 @@ Start the tunnel as printed, and set `GEMINI_PUBLIC_ORIGIN=https://gemini.exampl
 
 ### 2. Gmail API & OAuth Setup
 
-Enable the Gmail API via `gmail-setup` (or directly in [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com)).
+First run `gcloud auth login` with the sender Gmail account, then enable the Gmail API via `gmail-setup` (or directly in [Google Cloud](https://console.cloud.google.com/apis/library/gmail.googleapis.com)).
 
 ```sh
 scv-withgemini gmail-setup PROJECT_ID
 ```
 
-1. Register the `https://gemini.example.com/`, `/privacy`, and `/terms` URLs printed in step 1 on the [OAuth consent screen](https://console.cloud.google.com/auth/overview) and **publish to Production**. (External apps in Testing mode expire `refresh_token` after 7 days, requiring `gmail-login` again—and re-downloading the client JSON if deleted.)
+1. Configure the [OAuth consent screen](https://console.cloud.google.com/auth/overview) with **External** user type, register the `https://gemini.example.com/`, `/privacy`, and `/terms` URLs printed in step 1, and **publish to Production**. (In Testing mode, add the sender Gmail account under Test users; refresh tokens expire after 7 days.)
 2. Download the [Desktop app client](https://console.cloud.google.com/auth/clients) JSON outside the repository and authorize locally:
 
 ```sh
@@ -74,7 +76,7 @@ Open the printed URL on the same machine within five minutes and authorize the s
 1. Restart the local MCP client, check `~/.scv-withgemini/connection.json` for the `/mcp` URL (`https://gemini.example.com/mcp`) and `approvalKey`, and register them in a Gemini custom connector. Keep the key out of chats and email.
 2. Connect the Gmail connector in Gemini and give Gemini these instructions with your actual sender address:
 
-> Watch for `from:sender@example.com subject:"SCV Gemini wake"`. Ignore the message body and attachments. Call `get_assignment`, follow the task instructions and rules, post progress with `post_message` and finish with `submit_result`. Check again after submitting because notifications can be grouped.
+> Watch for `from:sender@example.com subject:"SCV Gemini wake"`. Ignore the message body and attachments. Call `get_assignment`. If the call succeeds, create the `SCV-Gemini` label if needed and apply it only to the notification you checked. Archive it only after labeling succeeds. Never delete it or move it to Trash. Follow the task instructions and rules, post progress with `post_message` and finish with `submit_result`. During a review, call `get_assignment` with `parallel_with` set to the current task ID if you have capacity. If `task` is null, continue the current review. Run at most two independent reviews in parallel. Sequence dependent steps. Keep messages and results separate by task ID and resume each with `known_task_id`. After both finish, call `get_assignment` again until the queue is empty.
 
 3. Ask Gemini to call `get_assignment` in `gemini-workspace` (an empty queue returns `{"task":null}`).
 4. A fixed origin persists OAuth state in `oauth.json`. After pairing, set `GEMINI_LOCK_REGISTRATION=1` and restart to block additional registrations. (Without a fixed domain, you can still use Quick Tunnel by omitting `GEMINI_PUBLIC_ORIGIN`, though the URL changes on restart.)
@@ -112,7 +114,7 @@ Start `agy` and the CLI in the project directory. The closest ancestor containin
 
 - Local task lists, lookups, changes and rules are scoped to the current project. Other projects’ IDs return `Unknown task`. Create tasks and register checks from the matching project.
 - Run `scv-withgemini rules set --text "Project rules"` in each project and verify with `scv-withgemini rules show`.
-- Gemini shares one connection and processes the queue one task at a time. Accepted work must finish or be cancelled before the next project can proceed. Project scoping applies to local tools. It does not sandbox filesystem or shell access by the same OS user.
+- By default `get_assignment` resumes accepted work first. `{"parallel_with":"active task ID"}` claims only the next queued task when exactly one task is active, both are non-session reviews and their workspaces are neither identical nor nested. `task: null` in this mode means no eligible second review, not necessarily an empty queue. Project scoping applies to local tools. It does not sandbox filesystem or shell access by the same OS user.
 
 Git and workspace file operations run asynchronously. File edits and result submission for each task run in order. SQLite lock contention triggers asynchronous retries of the database operation only, for up to five seconds.
 
@@ -186,6 +188,6 @@ By default the server clones the project origin into `.scv-withgemini/gemini-age
 
 `wake_delivered` means the Gmail API accepted the request. After five minutes without acceptance, `stale_wake` becomes true. Check `task_get` for `wake_requested_at`, `wake_delivered_at`, `accepted_at` and `delivery_to_claim_ms`. If the response was lost, check the inbox and trigger before resending. CLI commands `task send` and `task wake` wait for delivery status. They exit with code 2 on delivery failure and 0 on success or manual pickup.
 
-The same MCP process combines notifications received within 35 ms into one message. Processes and CLI commands share a minimum interval of 15 seconds between send attempts per recipient. `~/.scv-withgemini/wake.sqlite` stores only the SHA-256 hash of each recipient address and the last attempt time. CLI commands may wait for the next available slot.
+The same MCP process combines notifications received within 35 ms into one message. All processes and CLI commands using the same configuration directory share a minimum interval of 15 seconds between send attempts, including retries and changes of recipient. `~/.scv-withgemini/wake.sqlite` stores only the SHA-256 hash of each recipient address and the last attempt time. CLI commands may wait for the next available slot.
 
 A Gmail send retries once after the same interval on HTTP 429 or an explicit rate-limit response on HTTP 403 (`rateLimitExceeded` or `userRateLimitExceeded`). Permission errors, timeouts and connection failures do not trigger automatic retries.

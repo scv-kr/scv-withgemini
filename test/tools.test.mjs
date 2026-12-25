@@ -606,6 +606,60 @@ test('task cancellation interrupts shell descendants without reopening the task'
   assert.equal(owner.get(task_id).state, 'cancelled')
 })
 
+test('parallel reviews share two slots but keep messages, resumes and results separate', async t => {
+  const dir = scratch(t)
+  const tasks = new Tasks(join(dir, 'tasks.sqlite'))
+  const agent = await connect(t, remote(tasks))
+  const ids = []
+  for (const name of ['a', 'ab', 'c']) {
+    const path = join(dir, name)
+    mkdirSync(path)
+    ids.push((await tasks.create(path, true, 'review', name)).task_id)
+  }
+  const [a, b, c] = ids
+  const claim = args => agent.call('get_assignment', args)
+  assert.equal((await claim({ parallel_with: a })).task, null)
+  assert.equal((await claim()).task.id, a)
+  assert.equal((await claim({ parallel_with: b })).task, null)
+  const attempts = await Promise.all([claim({ parallel_with: a }), claim({ parallel_with: a })])
+  assert.deepEqual(attempts.filter(r => r.task).map(r => r.task.id), [b])
+  assert.equal((await claim()).task.id, a)
+  assert.equal((await claim({ parallel_with: b })).task, null)
+  tasks.message(tasks.info(b), 'owner', 'second only')
+  const resumed = await claim({ compact: true, known_task_id: b })
+  assert.equal(resumed.task.id, b)
+  assert.equal(resumed.task.instructions, undefined)
+  assert.deepEqual(resumed.task.messages.map(m => m.text), ['second only'])
+  assert.deepEqual(tasks.get(a).messages, [])
+  await agent.call('submit_result', { task_id: b, summary: 'B' })
+  assert.equal(tasks.get(b).result.summary, 'B')
+  assert.equal(tasks.get(a).state, 'accepted')
+  assert.equal((await claim({ parallel_with: b })).task, null)
+  assert.equal((await claim({ parallel_with: a })).task.id, c)
+  tasks.cancel(a)
+  assert.equal((await claim()).task.id, c)
+})
+
+test('parallel review cannot bypass overlapping paths, edits or sessions at the queue head', async t => {
+  const dir = scratch(t)
+  const a = join(dir, 'a'), b = join(dir, 'b'), nested = join(a, 'sub')
+  mkdirSync(nested, { recursive: true })
+  mkdirSync(b)
+  for (const [first, next, kind, session] of [
+    [a, a, 'review', false], [a, nested, 'review', false], [nested, a, 'review', false],
+    [a, b, 'edit', false], [a, b, 'review', true],
+  ]) {
+    const tasks = new Tasks(':memory:')
+    const id = (await tasks.create(first, true, 'review', 'first')).task_id
+    const second = (await tasks.create(next, true, kind, 'second', session)).task_id
+    await tasks.create(b, true, 'review', 'third')
+    await tasks.claim()
+    assert.equal((await tasks.claim(false, undefined, 32, undefined, id)).task, null)
+    tasks.cancel(id)
+    assert.equal((await tasks.claim()).task.id, second)
+  }
+})
+
 test('compact resume does not rewrite unchanged jobs and omits only known instructions', async t => {
   const dir = scratch(t)
   const tasks = new Tasks(':memory:')
@@ -1055,6 +1109,19 @@ test('unreadable files and directories do not hide matches from readable sibling
   assert.equal(result.skipped_directories, 1)
 })
 
+test('sparse literal search preserves line numbers and pagination across stream boundaries', async t => {
+  const dir = scratch(t)
+  const { searchFiles } = await import('../dist/workspace.js')
+  const data = 'x\n'.repeat(32767) + 'needle\r\n' + 'y\n'.repeat(500000) + 'needle'
+  writeFileSync(join(dir, 'sample'), data)
+  const first = await searchFiles(dir, 'needle', '.', false, 1)
+  assert.equal(first.streamed_files, 1)
+  assert.deepEqual(first.next_cursor, { path: 'sample', line: 32768 })
+  const second = await searchFiles(dir, 'needle', '.', false, 1, undefined, first.next_cursor)
+  assert.deepEqual(second.matches, [{ path: 'sample', line: 532769, text: 'needle' }])
+  assert.equal(second.truncated, false)
+})
+
 test('UTF-16 stream decodes split surrogate pairs and CRLF without crossing files', async t => {
   const dir = scratch(t)
   const { searchFiles } = await import('../dist/workspace.js')
@@ -1097,7 +1164,10 @@ test('git fetch refreshes origin refs in the managed project clone', async (t) =
   })
   const clone = join(project, '.scv-withgemini', 'gemini-agent')
   assert.equal(created.task.workspace, clone)
-  assert.equal((await agent.call('get_assignment')).task.id, created.task_id)
+  const initial = await agent.call('get_assignment')
+  assert.equal(initial.task.id, created.task_id)
+  const v1 = run(project, 'rev-parse', 'HEAD')
+  assert.ok(initial.task.activity.some(line => line.endsWith('clone up to date ' + v1.slice(0, 7))))
 
   writeFileSync(join(project, 'README.md'), 'v2\n')
   run(project, ...id, 'commit', '-qam', 'v2')

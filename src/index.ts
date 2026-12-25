@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 import { started, useUpdate } from './update.js'
-import { InMemoryTaskStore } from '@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'
 import { attach, serve } from './service.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdirSync, lstatSync } from 'node:fs'
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { developer } from './mcp.js'
 import { gmail, login, setup } from './gmail.js'
 import { setupTunnel } from './tunnel.js'
 import { runCli, usage, setupGuide } from './cli.js'
+import { runInteractiveSetup } from './setup.js'
 import { projectRoot } from './workspace.js'
 import { retryBusy, Tasks } from './tasks.js'
 
@@ -17,7 +15,11 @@ process.umask(0o077)
 const dir = join(homedir(), '.scv-withgemini')
 const args = process.argv.slice(2)
 if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
-  console.log(args[0] === 'setup' ? setupGuide : usage)
+  if (args[0] === 'setup' && process.stdin.isTTY && process.stdout.isTTY) {
+    await runInteractiveSetup()
+  } else {
+    console.log(args[0] === 'setup' ? setupGuide : usage)
+  }
 } else {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const info = lstatSync(dir)
@@ -67,6 +69,11 @@ if (args.length === 1 && ['setup', 'help', '--help', '-h'].includes(args[0])) {
 
 async function start() {
   ;(globalThis as Record<symbol, unknown>)[started] = true
+  const [{ developer }, { InMemoryTaskStore }, { StdioServerTransport }] = await Promise.all([
+    import('./mcp.js'),
+    import('@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js'),
+    import('@modelcontextprotocol/sdk/server/stdio.js'),
+  ])
   const notify = gmail(dir)
   const tasks = await Tasks.open(join(dir, 'tasks.sqlite'), await projectRoot(), notify)
   const store = new InMemoryTaskStore()

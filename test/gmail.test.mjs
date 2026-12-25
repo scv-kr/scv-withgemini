@@ -285,3 +285,24 @@ test('independent Gmail senders share recipient spacing and waiting is cancellab
   await assert.rejects(gmail(dir)(AbortSignal.timeout(150)), {name:'AbortError'})
   assert.equal(sends, 1)
 })
+
+test('Gmail enforces 15 seconds across recipient changes', async t => {
+  const dir = fixtureMailbox(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const attempts = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/token')) return Response.json({access_token: 'fixture'})
+    attempts.push(now)
+    return Response.json({id: 'ok'})
+  })
+  await gmail(dir)()
+  const path = join(dir, 'gmail.json')
+  writeFileSync(path, readFileSync(path, 'utf8').replace('test@', 'other@'))
+  now += 14999
+  await assert.rejects(gmail(dir)(AbortSignal.timeout(150)), {name: 'AbortError'})
+  assert.equal(attempts.length, 1)
+  now++
+  await gmail(dir)()
+  assert.deepEqual(attempts, [now - 15000, now])
+})

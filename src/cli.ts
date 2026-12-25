@@ -113,17 +113,18 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     )
   }
   if (group === 'check') {
-    const path = flag(rest, '--workspace')
+    const sep = sub === 'set' ? rest.indexOf('--') : -1
+    const opts = sep === -1 ? rest : rest.slice(0, sep)
+    const path = flag(opts, '--workspace')
     if (!path) throw Error('Missing --workspace <path>')
     const ws = await realpath(path).catch(() => resolve(path))
     if (await projectRoot(ws) !== project) throw Error('Workspace belongs to another project')
     if (sub === 'set') {
-      const name = flag(rest, '--name')
+      const name = flag(opts, '--name')
       if (!name) throw Error('Missing --name <name>')
-      const sep = rest.indexOf('--')
       if (sep === -1 || sep + 1 >= rest.length)
         throw Error('Missing command after --')
-      const timeoutRaw = flag(rest.slice(0, sep), '--timeout-secs')
+      const timeoutRaw = flag(opts, '--timeout-secs')
       let timeoutSecs = 120
       if (timeoutRaw !== undefined) {
         timeoutSecs = Number(timeoutRaw)
@@ -162,8 +163,14 @@ export async function runCli(dir: string, argv: string[]): Promise<number> {
     if (sub === 'set') {
       const clearText = rest.includes('--clear-text')
       const clearBranch = rest.includes('--clear-branch')
-      const text = clearText ? null : flag(rest, '--text')
-      const branch = clearBranch ? null : flag(rest, '--branch')
+      const textVal = flag(rest, '--text')
+      const branchVal = flag(rest, '--branch')
+      if (clearText && textVal !== undefined)
+        throw Error('Cannot combine --text and --clear-text')
+      if (clearBranch && branchVal !== undefined)
+        throw Error('Cannot combine --branch and --clear-branch')
+      const text = clearText ? null : textVal
+      const branch = clearBranch ? null : branchVal
       if (text === undefined && branch === undefined)
         throw Error(
           'Specify --text <text>, --clear-text, --branch <name>, or --clear-branch',
@@ -204,13 +211,15 @@ export const usage = `scv-withgemini 사용법
   npx --allow-git=all -y github:scv-kr/scv-withgemini setup`
 
 export const setupGuide = `scv-withgemini 연결 안내
-이 명령은 안내만 표시합니다.
+TTY 터미널에서 scv-withgemini setup을 실행하면 대화형 안내를 진행합니다.
 
 1. Linux에서 Node.js 22.13 이상, npm, Git을 준비하세요.
-   Quick Tunnel에는 cloudflared가 필요합니다. 고정 주소를 쓰면 HTTPS를
-   127.0.0.1:18787로 전달하고 GEMINI_PUBLIC_ORIGIN에 경로 없는 주소를 지정하세요.
+   터널 연결은 Cloudflare 고정 도메인 사용을 권장합니다(1순위):
+   HTTPS 요청을 127.0.0.1:18787로 전달하고 GEMINI_PUBLIC_ORIGIN에 경로 없는 주소를 지정하세요.
    예시로 GEMINI_PUBLIC_ORIGIN=https://gemini.example.com 을 사용할 수 있습니다.
    GEMINI_LOCAL_PORT를 바꾸면 전달 포트도 맞추세요.
+   (차순위 테스트용) 1회성 Quick Tunnel URL을 쓰려면 cloudflared를 설치하세요.
+   Quick Tunnel은 재시작할 때마다 새 주소로 바뀌므로 테스트 용도로만 권장합니다.
 2. agy에 등록하고 해당 프로젝트 폴더에서 시작하세요.
    agy mcp add scv-withgemini npx --allow-git=all -y github:scv-kr/scv-withgemini
    다른 stdio 클라이언트에는 다음과 같이 등록하세요.
@@ -223,14 +232,21 @@ export const setupGuide = `scv-withgemini 연결 안내
    편집 작업의 명령 실행 권한은 기본적으로 꺼져 있고 OS 샌드박스가 없습니다.
      GEMINI_ALLOW_CHECKS=1  사전 등록한 검사 실행
      GEMINI_ALLOW_SHELL=1   원격 셸 명령 실행
-3. ~/.scv-withgemini/connection.json의 /mcp URL을 Gemini 맞춤 커넥터에 등록하세요.
+3. https://gemini.google.com 에서 [맞춤설정] → [커넥터] → [+ 맞춤]을 눌러
+   ~/.scv-withgemini/connection.json의 /mcp URL을 등록하세요.
    승인 페이지와 콜백 호스트를 확인한 후 approvalKey를 입력하세요. 키를 공유하지 마세요.
    고정 주소로 연결한 뒤 GEMINI_LOCK_REGISTRATION=1로 추가 등록을 막을 수 있습니다.
    Quick Tunnel은 재시작할 때 새 주소로 다시 등록해야 합니다.
 4. Gemini에 get_assignment 호출을 요청하세요. 작업이 없으면 {"task":null}을 반환합니다.
-5. 선택 사항으로 Gmail 커넥터를 연결하고 gmail-setup, gmail-login을 실행한 뒤
-   MCP를 재시작하세요. 발신자와 제목 SCV Gemini wake를 모두 확인하고
-   메일 본문 대신 get_assignment로 작업을 받도록 설정하세요.
+5. 선택 사항으로 Gmail 알림을 연결하려면:
+   - 대상 Gmail 계정으로 gcloud auth login 후 기존 또는 신규 프로젝트에서 gmail-setup을 실행하세요.
+   - OAuth 동의 화면은 반드시 [외부(External)]로 설정하고 [테스트 사용자]에 대상 Gmail 계정을 추가하세요.
+   - OAuth 클라이언트는 [데스크톱 앱]으로 생성해 JSON을 내려받고 gmail-login을 실행한 뒤 MCP를 재시작하세요.
+   - Gemini에 from:<발신계정> subject:"SCV Gemini wake" 조건으로 메일을 확인하고
+     본문과 첨부는 무시한 채 get_assignment로 작업을 조회하도록 지시하세요.
+     조회가 성공하면 SCV-Gemini 라벨이 없을 때만 만들고, 확인한 알림 메일에만 이 라벨을 붙이세요. 라벨이 적용된 뒤에만 보관처리해 받은편지함에서 빼세요. 삭제하거나 휴지통으로 보내지 마세요.
+     진행 상황은 post_message, 결과는 submit_result로 전달하도록 지시하세요.
+   - Gemini에 다음 처리 지침을 전달하세요: 리뷰 중 여유가 있으면 get_assignment에 parallel_with로 현재 작업 ID를 전달하세요. task가 null이면 현재 작업을 계속하세요. 독립적인 리뷰만 최대 2건까지 병렬로 실행하고, 의존하는 단계는 순서대로 처리하세요. 작업별 ID로 메시지와 결과를 구분하고 재개할 때는 known_task_id를 지정하세요. 마지막 결과 제출 직후 get_assignment를 다시 호출해 큐가 빌 때까지 반복하세요.
 
 6. 로컬 MCP에서 task_create를 호출합니다. 현재 프로젝트의 절대 경로를 사용하세요.
    {"assistant":"gemini-agent","kind":"review","workspace":"/absolute/project","instructions":"최근 커밋 검토"}

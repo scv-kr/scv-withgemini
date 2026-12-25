@@ -1,6 +1,6 @@
 import express from 'express'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js'
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js'
@@ -17,6 +17,10 @@ import { remote } from './mcp.js'
 import type { Tasks } from './tasks.js'
 
 export const nonce = () => randomBytes(32).toString('base64url')
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"']/g, (ch) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!,
+  )
 function sameSecret(a: unknown, b: string): boolean {
   if (typeof a !== 'string') return false
   const ba = Buffer.from(a)
@@ -117,17 +121,22 @@ export function application(
     for (const [k, v] of tokens) if (v.until < now) tokens.delete(k)
     for (const [k, v] of refresh) if (v.until < now) refresh.delete(k)
     const tmp = oauthFile + '.' + nonce()
-    writeFileSync(
-      tmp,
-      JSON.stringify({
-        origin,
-        clients: [...clients.entries()],
-        tokens: [...tokens.entries()].map(([k, v]) => [k, serialize(v)]),
-        refresh: [...refresh.entries()].map(([k, v]) => [k, serialize(v)]),
-      }),
-      { mode: 0o600, flag: 'wx' },
-    )
-    renameSync(tmp, oauthFile)
+    try {
+      writeFileSync(
+        tmp,
+        JSON.stringify({
+          origin,
+          clients: [...clients.entries()],
+          tokens: [...tokens.entries()].map(([k, v]) => [k, serialize(v)]),
+          refresh: [...refresh.entries()].map(([k, v]) => [k, serialize(v)]),
+        }),
+        { mode: 0o600, flag: 'wx' },
+      )
+      renameSync(tmp, oauthFile)
+    } catch (error) {
+      rmSync(tmp, { force: true })
+      throw error
+    }
   }
   function issue(g: Grant) {
     const access_token = nonce()
@@ -177,12 +186,13 @@ export function application(
       )
         throw new InvalidGrantError('Invalid grant')
       const id = nonce()
-      for (const [k, v] of pending) if (v.until < Date.now()) pending.delete(k)
+      const now = Date.now()
+      for (const [k, v] of pending) if (v.until < now) pending.delete(k)
       while (pending.size >= 500) pending.delete(pending.keys().next().value!)
       pending.set(id, {
         client: client.client_id,
         params,
-        until: Date.now() + 300000,
+        until: now + 300000,
       })
       res.set({
         'Content-Security-Policy':
@@ -191,7 +201,7 @@ export function application(
         'Referrer-Policy': 'no-referrer',
       })
       res.send(
-        `<h1>Approve Gemini workspace access</h1><p>Only approve a Gemini connection you started. Verify this callback host: <strong>${redirect.hostname}</strong></p><form method="post" action="/approve"><input type="hidden" name="id" value="${id}"><input type="password" name="key" required autocomplete="off"><button>Approve</button></form>`,
+        `<h1>Approve Gemini workspace access</h1><p>Only approve a Gemini connection you started. Verify this callback host: <strong>${escapeHtml(redirect.hostname)}</strong></p><form method="post" action="/approve"><input type="hidden" name="id" value="${escapeHtml(id)}"><input type="password" name="key" required autocomplete="off"><button>Approve</button></form>`,
       )
     },
     async challengeForAuthorizationCode(client, code) {
@@ -205,12 +215,12 @@ export function application(
       audience,
     ) {
       const g = grant(codes, code, client.client_id)
+      codes.delete(code)
       if (
         redirect !== g.params.redirectUri ||
         (audience && audience.href !== resource.href)
       )
         throw new InvalidGrantError('Invalid grant')
-      codes.delete(code)
       return issue(g)
     },
     async exchangeRefreshToken(client, token, scopes, audience) {
@@ -255,7 +265,9 @@ export function application(
     '/approve',
     express.urlencoded({ extended: false, limit: '2kb' }),
     (req, res) => {
+      res.set('Cache-Control', 'no-store')
       const now = Date.now()
+      for (const [k, v] of codes) if (v.until < now) codes.delete(k)
       while (approveHits.length && approveHits[0] < now - 300000)
         approveHits.shift()
       if (approveHits.length >= 10) {
@@ -317,7 +329,7 @@ export function application(
       })
       res.once('close', () => {
         disconnected.abort()
-        void server.close()
+        void server.close().catch(() => {})
       })
       await server.connect(transport)
       await transport.handleRequest(req, res, req.body)

@@ -576,6 +576,23 @@ test('v1 project backfill preserves history and keeps global rules dormant', asy
   db.close()
 })
 
+test('queue rebuild puts accepted work first and preserves FIFO among waiting jobs', async t => {
+  const dir = scratch(t)
+  const tasks = new Tasks(':memory:')
+  const ids = []
+  for (const text of ['first', 'second', 'third', 'fourth'])
+    ids.push((await tasks.create(dir, true, 'review', text)).task_id)
+  const positions = () => tasks.list('active', 0, true).map(job => job.queue_position)
+  assert.deepEqual(positions(), [1, 2, 3, 4])
+  const third = tasks.info(ids[2])
+  third.state = 'accepted'
+  tasks.save(third, 'accepted')
+  assert.deepEqual(positions(), [2, 3, 1, 4])
+  tasks.cancel(ids[2])
+  assert.deepEqual(positions(), [1, 2, 3])
+  assert.equal(tasks.updates(ids[0]).task.waiting_reason, 'awaiting_claim')
+})
+
 test('queue metrics expose position without other project details and warn after 15 minutes', async t => {
   const dir = scratch(t)
   const file = join(dir, 'tasks.sqlite')
@@ -588,7 +605,10 @@ test('queue metrics expose position without other project details and warn after
   const first = await left.create(a, true, 'review', 'private')
   const second = await right.create(b, true, 'review', 'later')
   const queue = new Tasks(file)
+  assert.equal(queue.updates(second.task_id).task.waiting_reason, 'queued')
+  assert.equal(right.updates(second.task_id).task.waiting_reason, 'queued')
   await queue.claim()
+  assert.equal(queue.updates(second.task_id).task.waiting_reason, 'assistant_busy')
   const at = Date.parse(left.info(first.task_id).updated_at)
   const clock = t.mock.method(Date, 'now', () => at + 899999)
   assert.equal(left.updates(first.task_id).task.stalled, false)
@@ -920,6 +940,12 @@ test('two writers append in order and stale completion cannot discard new messag
   assert.throws(() => a.save(first, 'done'), /Task changed/)
   assert.deepEqual(a.get(id).messages.map(m => m.text), ['one', 'two'])
   assert.equal(b.get(id).state, 'accepted')
+  const cursor = b.updates(id).next_cursor
+  b.save(second, '검토 완료 ✅')
+  b.save(second, 'next')
+  const page = a.updates(id, cursor)
+  assert.deepEqual(page.activity.lines.map(line => line.slice(25)), ['검토 완료 ✅', 'next'])
+  assert.equal(page.next_cursor.activity, Buffer.byteLength(a.get(id).activity.join('\n') + '\n'))
 })
 
 test('legacy checkout recovery requires both the managed path and the initial refresh record', t => {

@@ -36,17 +36,47 @@ async function install(root: string, current: string) {
   const response = await fetch('https://api.github.com/repos/scv-kr/' + name + '/releases/latest', { signal })
   if (!response.ok) throw Error('GitHub HTTP ' + response.status)
   const release = await response.json() as {
-    tag_name: string
-    assets: { name: string; digest: string }[]
+    tag_name?: unknown
+    assets?: unknown
   }
+  if (typeof release?.tag_name !== 'string' || !Array.isArray(release.assets))
+    throw Error('Invalid release metadata')
   const next = release.tag_name.slice(1)
   if (!release.tag_name.startsWith('v') || !stable.test(next) || compare(next, current) <= 0) return
   const file = name + '-' + next + '.tgz'
-  const asset = release.assets.find(a => a.name === file)
-  if (!asset?.digest) throw Error('Missing release package or SHA-256 digest')
+  const asset = (release.assets as { name?: unknown; digest?: unknown }[]).find(
+    (a) => a?.name === file,
+  )
+  if (typeof asset?.digest !== 'string' || !asset.digest)
+    throw Error('Missing release package or SHA-256 digest')
   const download = await fetch('https://github.com/scv-kr/' + name + '/releases/download/v' + next + '/' + file, { signal: AbortSignal.timeout(30000) })
   if (!download.ok) throw Error('Download HTTP ' + download.status)
-  const bytes = Buffer.from(await download.arrayBuffer())
+  const maxBytes = 50 * 1024 * 1024
+  const contentLength = Number(download.headers.get('content-length'))
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await download.body?.cancel()
+    throw Error('Release package too large')
+  }
+  const chunks: Buffer[] = []
+  let total = 0
+  if (download.body) {
+    const reader = download.body.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel()
+          throw Error('Release package too large')
+        }
+        chunks.push(Buffer.from(value))
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  }
+  const bytes = Buffer.concat(chunks, total)
   if ('sha256:' + createHash('sha256').update(bytes).digest('hex') !== asset.digest)
     throw Error('Release digest mismatch')
   const stage = mkdtempSync(join(root, '.install-'))
@@ -90,7 +120,12 @@ export async function useUpdate(dir: string) {
     }
     try {
       selected = latest()
-      if (leader && !existsSync(join(dir, 'service.sock'))) {
+      const serviceIdle = !existsSync(join(dir, 'service.sock')) || (() => {
+        const probe = tryLock(join(dir, 'service.sqlite'))
+        probe?.close()
+        return !!probe
+      })()
+      if (leader && serviceIdle) {
         installed = await install(root, selected ?? version)
         selected = installed ?? selected
       }

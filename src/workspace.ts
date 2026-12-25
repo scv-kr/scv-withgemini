@@ -1,15 +1,14 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createReadStream, lstat as statEntry, readFile as readContents } from 'node:fs'
+import { createReadStream, lstat as statEntry } from 'node:fs'
 import {
-  chmod, mkdir, realpath, readdir, rename, writeFile, mkdtemp, rm,
+  chmod, mkdir, readFile, realpath, readdir, rename, writeFile, mkdtemp, rm,
 } from 'node:fs/promises'
 import { join, resolve, dirname, basename, relative } from 'node:path'
 import { homedir } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 
 const lstat = promisify(statEntry)
-const readFile = promisify(readContents)
 const gitExec = promisify(execFile)
 const pending = new Map<string, Promise<void>>()
 
@@ -223,12 +222,14 @@ export async function syncClone(clone: string, signal?: AbortSignal) {
     await gitFetch(clone, signal)
     if ((await gitRun(clone, ['-c', 'core.fsmonitor=false', 'status', '--porcelain'], signal)).trim())
       return 'clone kept: local changes'
+    let revisions: string
     try {
-      await gitRun(clone, ['rev-parse', '--abbrev-ref', '@{u}'], signal)
+      revisions = await gitText(clone, ['rev-parse', 'HEAD', '@{u}'], signal)
     } catch {
       return 'clone kept: no upstream'
     }
-    const before = await gitText(clone, ['rev-parse', 'HEAD'], signal)
+    const [before, upstream] = revisions.split('\n')
+    if (before === upstream) return 'clone up to date ' + before.slice(0, 7)
     try {
       await gitRun(clone, [...FETCH_CONFIG, 'merge', '--ff-only', '--no-overwrite-ignore', '-q', '@{u}'], signal)
     } catch {
@@ -276,6 +277,7 @@ const RESTRICTED_NAME =
 
 async function safePath(root: string, path: string, create = false) {
   if (path === '.') return root
+  if (path.includes('\0')) throw Error('Restricted path')
   let current = root
   for (const part of path.split('/')) {
     if (!part || part === '.' || part === '..' || RESTRICTED_NAME.test(part))
@@ -303,14 +305,18 @@ export async function list(root: string, path: string) {
 export async function readRange(
   root: string, path: string, start: number, end: number | undefined, signal: AbortSignal,
 ) {
-  if (end !== undefined && end < start) throw Error('end_line must be at least start_line')
+  if (!Number.isSafeInteger(start) || start < 1)
+    throw Error('start_line must be at least 1')
+  if (end !== undefined && (!Number.isSafeInteger(end) || end < start))
+    throw Error('end_line must be at least start_line')
+  if (start === 1 && end === undefined) return read(root, path, signal)
   const file = await safePath(root, path)
   const stat = await lstat(file)
   if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular file')
   const stream = createReadStream(file, { encoding: 'utf8', signal })
   let line = 1
   let bytes = 0
-  let content = ''
+  const parts: string[] = []
   for await (const chunk of stream) {
     let pos = 0
     while (pos < chunk.length) {
@@ -320,29 +326,34 @@ export async function readRange(
         const part = chunk.slice(pos, next)
         bytes += Buffer.byteLength(part)
         if (bytes > 1048576) throw Error('Range too large. Request fewer lines.')
-        content += part
+        parts.push(part)
       }
       if (newline >= 0) {
-        if (line === end) return content
+        if (line === end) return parts.join('')
         line++
       }
       pos = next
     }
   }
-  return content
+  return parts.join('')
 }
 
-export async function read(root: string, path: string) {
+export async function read(root: string, path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const file = await safePath(root, path)
-  if ((await lstat(file)).size > 1048576) throw Error('File too large')
-  return readFile(file, 'utf8')
+  const stat = await lstat(file)
+  if (!stat.isFile()) throw Error('Not a regular file')
+  if (stat.size > 1048576) throw Error('File too large')
+  return signal ? readFile(file, { encoding: 'utf8', signal }) : readFile(file, 'utf8')
 }
 export async function write(root: string, path: string, content: string) {
   const file = await safePath(root, path)
   if (file === root || Buffer.byteLength(content) > 1048576)
     throw Error('Invalid file or size')
-  await safePath(root, dirname(path), true)
+  const parent = dirname(path)
+  if (parent !== '.') await safePath(root, parent, true)
   const existing = await statIfPresent(file)
+  if (existing?.isDirectory()) throw Error('Invalid file or size')
   const tmp = join(dirname(file), '.' + basename(file) + randomUUID())
   await writeFile(tmp, content, {
     flag: 'wx',
@@ -368,15 +379,16 @@ function clip(text: string) {
 async function* walkFiles(
   root: string,
   startPath: string,
+  mode: { glob: (path: string) => boolean; fixed: string } | { search: (directory: boolean) => void },
   signal?: AbortSignal,
   from = '',
-  onSkip?: (directory: boolean) => void,
 ): AsyncGenerator<string> {
+  const onSkip = 'search' in mode ? mode.search : undefined
   const base = await safePath(root, startPath)
   const stat = await lstat(base)
   if (stat.isFile()) {
     const file = relative(root, base)
-    if (file >= from) yield file
+    if (file >= from && (!('glob' in mode) || mode.glob(file))) yield file
     return
   }
   async function* visit(dir: string): AsyncGenerator<string> {
@@ -390,20 +402,30 @@ async function* walkFiles(
       .filter(e => !e.isSymbolicLink() && e.name !== 'node_modules' && !RESTRICTED_NAME.test(e.name))
       .map(e => e.name + (e.isDirectory() ? '/' : ''))
       .sort()
+    const prefix = relative(root, dir)
     for (let start = 0; start < entries.length; start += 64) {
       signal?.throwIfAborted()
       const batch = await Promise.all(entries.slice(start, start + 64).map(async name => {
         const directory = name.endsWith('/')
-        const full = join(dir, directory ? name.slice(0, -1) : name)
-        const path = relative(root, full)
+        const leaf = directory ? name.slice(0, -1) : name
+        const path = prefix ? join(prefix, leaf) : leaf
+        if (directory && 'glob' in mode && mode.fixed) {
+          const branch = path + '/'
+          if (!mode.fixed.startsWith(branch) && !branch.startsWith(mode.fixed)) return
+        }
         if (directory ? path + '/' < from && !from.startsWith(path + '/') : path < from)
           return
+        if (!directory) {
+          if ('search' in mode) return { file: path }
+          if (!mode.glob(path)) return
+        }
+        const full = join(dir, leaf)
         const stat = await statIfPresent(full).catch(error => {
           if (!onSkip || !unreadable(error)) throw error
           return undefined
         })
         if (!stat) onSkip?.(directory)
-        if (directory && stat?.isDirectory()) return { dir: full }
+        if (directory) return stat?.isDirectory() ? { dir: full } : undefined
         if (stat?.isFile() && stat.nlink === 1) return { file: path }
       }))
       for (const entry of batch) {
@@ -427,8 +449,7 @@ async function* searchBatches(files: AsyncIterable<string>) {
   if (batch.length) yield batch
 }
 
-function globToRegExp(pattern: string) {
-  const norm = pattern.replaceAll('\\', '/').replace(/^\.\//, '')
+function globToRegExp(norm: string) {
   let rx = '^'
   for (let i = 0; i < norm.length; i++) {
     const ch = norm[i]
@@ -463,19 +484,24 @@ export async function globFiles(
   signal?: AbortSignal,
   cursor?: string,
 ) {
-  const re = globToRegExp(pattern)
+  if (!Number.isFinite(maxResults) || maxResults < 1)
+    throw Error('maxResults must be at least 1')
+  const norm = pattern.replaceAll('\\', '/').replace(/^\.\//, '')
+  const re = globToRegExp(norm)
+  const fixed = subPath === '.' ? norm.split(/[*?]/, 1)[0] : ''
   const files: string[] = []
   let truncated = false
-  for await (const rel of walkFiles(root, subPath, signal, cursor)) {
-    if (cursor && rel <= cursor) continue
+  const glob = (rel: string) => {
+    if (cursor && rel <= cursor) return false
     const target = subPath === '.' ? rel : relative(subPath, rel).replaceAll('\\', '/')
-    if (re.test(rel) || re.test(target)) {
-      if (files.length >= maxResults) {
-        truncated = true
-        break
-      }
-      files.push(rel)
+    return re.test(rel) || (target !== rel && re.test(target))
+  }
+  for await (const rel of walkFiles(root, subPath, { glob, fixed }, signal, cursor)) {
+    if (files.length >= maxResults) {
+      truncated = true
+      break
     }
+    files.push(rel)
   }
   return { files, truncated, ...(truncated && { next_cursor: files.at(-1) }) }
 }
@@ -488,7 +514,9 @@ type SearchMatch = {
   after?: string[]
 }
 
-function searchDecoder(sample: Buffer) {
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+function searchDecoder(sample: Buffer, reuseUtf8 = false) {
   let encoding = 'utf-8'
   if (sample[0] === 0xff && sample[1] === 0xfe) encoding = 'utf-16le'
   else if (sample[0] === 0xfe && sample[1] === 0xff) encoding = 'utf-16be'
@@ -503,7 +531,9 @@ function searchDecoder(sample: Buffer) {
     if (even === 0 && odd >= pairs * 0.75) encoding = 'utf-16le'
     if (odd === 0 && even >= pairs * 0.75) encoding = 'utf-16be'
   }
-  return new TextDecoder(encoding, { fatal: true })
+  return reuseUtf8 && encoding === 'utf-8'
+    ? utf8Decoder
+    : new TextDecoder(encoding, { fatal: true })
 }
 
 function excerpt(text: string, index = 0, width = 0) {
@@ -601,11 +631,34 @@ async function scanText(
         break
       }
       append(text.slice(pos, end > pos && text[end - 1] === '\r' ? end - 1 : end))
+      const missed = found === undefined
       finishLine()
       pos = end + 1
+      if (missed && !regex && !context && query && !more) {
+        const nextHit = text.indexOf(query, pos)
+        const stop = nextHit < 0 ? text.length : nextHit
+        while (pos < stop) {
+          const newline = text.indexOf('\n', pos)
+          if (newline < 0 || newline >= stop) break
+          lineNumber++
+          pos = newline + 1
+        }
+      }
     }
   }
 
+  if (Array.isArray(chunks) && chunks.length === 1) {
+    signal?.throwIfAborted()
+    const buf = chunks[0]
+    const dec = searchDecoder(buf, true)
+    const text = dec.decode(buf)
+    if (text.includes('\0')) return null
+    if (!regex && !text.includes(query)) return { matches: [], more: false, skipped: 0 }
+    consume(text)
+    if (cr) append('\r')
+    if (head.length || lineNumber === 1) finishLine()
+    return { matches, more, skipped }
+  }
   for await (const chunk of chunks) {
     signal?.throwIfAborted()
     decoder ??= searchDecoder(chunk)
@@ -634,6 +687,10 @@ export async function searchFiles(
   cursor?: { path: string; line: number },
   context = 0,
 ) {
+  if (!Number.isFinite(maxResults) || maxResults < 1)
+    throw Error('maxResults must be at least 1')
+  if (!Number.isFinite(context) || context < 0)
+    throw Error('context must be non-negative')
   const re = isRegex ? new RegExp(query) : null
   const matches: SearchMatch[] = []
   const stats = {
@@ -644,17 +701,18 @@ export async function searchFiles(
     skipped_directories: 0,
     skipped_regex_lines: 0,
   }
-  const files = walkFiles(root, subPath, signal, cursor?.path, directory => {
+  const search = (directory: boolean) => {
     if (directory) stats.skipped_directories++
     else stats.skipped_unreadable++
-  })
+  }
+  const files = walkFiles(root, subPath, { search }, signal, cursor?.path)
   for await (const batch of searchBatches(files)) {
     signal?.throwIfAborted()
     const buffers = await Promise.all(batch.map(async rel => {
       const full = join(root, rel)
       try {
         const stat = await lstat(full)
-        if (!stat.isFile() || stat.nlink !== 1) return
+        if (!stat.isFile() || stat.nlink !== 1) return false
         return stat.size > 1048576 ? null : await readFile(full)
       } catch (error) {
         if (!unreadable(error)) throw error
@@ -663,6 +721,7 @@ export async function searchFiles(
     for (const [index, buf] of buffers.entries()) {
       signal?.throwIfAborted()
       const path = batch[index]
+      if (buf === false) continue
       if (buf === undefined) {
         stats.skipped_unreadable++
         continue
@@ -702,9 +761,12 @@ export async function searchFiles(
 async function diffPage(
   cwd: string, args: string[], cursor?: string, signal?: AbortSignal,
 ) {
-  const [rawOffset, previous] = cursor?.split(':') ?? ['0']
+  const parts = cursor?.split(':') ?? ['0']
+  if (parts.length > 2) throw Error('Invalid diff cursor')
+  const [rawOffset, previous] = parts
   const offset = Number(rawOffset)
-  if (!Number.isSafeInteger(offset)) throw Error('Invalid diff cursor')
+  if (!/^\d+$/.test(rawOffset) || !Number.isSafeInteger(offset) || offset < 0)
+    throw Error('Invalid diff cursor')
   const child = spawn('git', args, {
     cwd, signal, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
@@ -758,7 +820,9 @@ export async function gitInfo(
     args.push('diff', '--no-ext-diff', '--no-textconv')
     if (opts.staged) args.push('--staged')
   } else {
-    const n = Math.min(Math.max(opts.limit ?? 10, 1), 50)
+    const n = Number.isFinite(opts.limit)
+      ? Math.min(Math.max(Math.trunc(opts.limit!), 1), 50)
+      : 10
     args.push('log', `--max-count=${n}`, '--oneline')
   }
   if (opts.path) {
@@ -846,10 +910,9 @@ export async function runExec(
   const stderr = collect(child.stderr)
   const abort = () => stop('cancel')
   signal.addEventListener('abort', abort, { once: true })
-  const timer = setTimeout(
-    () => stop('timeout'),
-    Math.min(Math.max(timeoutSecs, 1), 300) * 1000,
-  )
+  const timeoutMs =
+    Math.min(Math.max(Number.isFinite(timeoutSecs) ? timeoutSecs : 120, 1), 300) * 1000
+  const timer = setTimeout(() => stop('timeout'), timeoutMs)
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject)
